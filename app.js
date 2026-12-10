@@ -787,6 +787,11 @@ function closeRecipeKitchen() {
   renderRecipeKitchen();
 }
 
+/** Display only: steps pasted as "1. …" would otherwise show "1. 1. …" next to our own numbering. */
+function stripLeadingStepNumber(text) {
+  return String(text ?? "").replace(/^\s*\d{1,2}\s*[.)\-]\s*/, "");
+}
+
 function kitchenLineHtml(kind, i, text, done, important, num = null) {
   const editing = kitchenEditing && kitchenEditing.kind === kind && kitchenEditing.i === i;
   const star =
@@ -804,11 +809,11 @@ function kitchenLineHtml(kind, i, text, done, important, num = null) {
     ${star}
     <label class="recipe-kitchen-check">
       <input type="checkbox" data-action="recipe-kitchen-check" data-k="${kind}" data-i="${i}" ${done ? "checked" : ""}>
-      ${n}<span>${escapeHtml(text)}</span>
+      ${n}<span>${escapeHtml(num != null ? stripLeadingStepNumber(text) : text)}</span>
     </label>
     <span class="recipe-kitchen-line-actions">
-      <button type="button" class="btn btn-ghost" data-action="recipe-kitchen-edit-line" data-k="${kind}" data-i="${i}">עריכה</button>
-      <button type="button" class="btn btn-ghost hourly-edit-delete" data-action="recipe-kitchen-delete-line" data-k="${kind}" data-i="${i}">מחיקה</button>
+      <button type="button" class="link-btn" data-action="recipe-kitchen-edit-line" data-k="${kind}" data-i="${i}">עריכה</button>
+      <button type="button" class="link-btn link-btn--danger" data-action="recipe-kitchen-delete-line" data-k="${kind}" data-i="${i}">מחיקה</button>
     </span>
   </div>`;
 }
@@ -2790,7 +2795,14 @@ function renderLunchWeekPanel() {
 
   const startD = dateKeyToLocalDate(weekStart);
   const endD = dateKeyToLocalDate(addDaysToDateKey(weekStart, 6));
-  if (titleEl) titleEl.textContent = `${formatHebrewDayTitle(startD)} — ${formatHebrewDayTitle(endD)}`;
+  if (titleEl) {
+    const sameMonth = startD.getMonth() === endD.getMonth();
+    const month = (d) => d.toLocaleDateString("he-IL", { month: "long" });
+    titleEl.textContent = sameMonth
+      ? `${startD.getDate()}–${endD.getDate()} ב${month(endD)}`
+      : `${startD.getDate()} ב${month(startD)} – ${endD.getDate()} ב${month(endD)}`;
+    titleEl.title = `${formatHebrewDayTitle(startD)} — ${formatHebrewDayTitle(endD)}`;
+  }
 
   const todayKey = localDateKey();
   grid.innerHTML = "";
@@ -2802,9 +2814,15 @@ function renderLunchWeekPanel() {
     const itemsHtml = entries.map((ent) => renderLunchMealItemHtml(ent, dateKey)).join("");
 
     card.innerHTML = `
-      <div class="lunch-day-head">${escapeHtml(formatHebrewDateLabel(dateKey))}</div>
-      <ul class="lunch-day-list">${itemsHtml || ""}</ul>
-      <button type="button" class="btn btn--secondary lunch-day-open-compose" data-action="lunch-open-compose" data-date-key="${escapeHtml(dateKey)}">ארוחה ליום</button>
+      <div class="lunch-day-top">
+        <div class="lunch-day-head" title="${escapeHtml(formatHebrewDateLabel(dateKey))}">
+          <span class="lunch-day-wd">${escapeHtml(dateKeyToLocalDate(dateKey).toLocaleDateString("he-IL", { weekday: "long" }))}</span>
+          <span class="lunch-day-dt">${escapeHtml(dateKeyToLocalDate(dateKey).toLocaleDateString("he-IL", { day: "numeric", month: "short" }))}</span>
+          ${dateKey === todayKey ? `<span class="lunch-day-today">היום</span>` : ""}
+        </div>
+        <button type="button" class="btn btn--secondary btn--sm lunch-day-open-compose" data-action="lunch-open-compose" data-date-key="${escapeHtml(dateKey)}">${itemsHtml ? "+ עוד" : "+ ארוחה"}</button>
+      </div>
+      ${itemsHtml ? `<ul class="lunch-day-list">${itemsHtml}</ul>` : ""}
     `;
     grid.appendChild(card);
   }
@@ -2919,7 +2937,7 @@ function renderRecipesPage() {
         (stepLines.length
           ? recipeBlockHtml(
               "אופן הכנה",
-              stepLines.map((row, n) => `${n + 1}. ${row.text}`).join("\n"),
+              stepLines.map((row, n) => `${n + 1}. ${stripLeadingStepNumber(row.text)}`).join("\n"),
             )
           : "");
       return `<article class="recipe-card" data-recipe-id="${escapeHtml(r.id)}" role="listitem">
@@ -2929,10 +2947,10 @@ function renderRecipesPage() {
             ${dishLine}
           </div>
           <div class="recipe-card-actions">
-            <button type="button" class="btn btn-ghost" data-action="recipe-edit" data-recipe-id="${escapeHtml(r.id)}">עריכה</button>
-            <button type="button" class="btn" data-action="recipe-kitchen" data-recipe-id="${escapeHtml(r.id)}">למטבח</button>
-            <button type="button" class="btn btn-ghost" data-action="recipe-copy" data-recipe-id="${escapeHtml(r.id)}">העתקה</button>
-            <button type="button" class="btn btn-ghost hourly-edit-delete" data-action="recipe-delete" data-recipe-id="${escapeHtml(r.id)}">מחיקה</button>
+            <button type="button" class="btn btn--sm" data-action="recipe-kitchen" data-recipe-id="${escapeHtml(r.id)}">למטבח</button>
+            <button type="button" class="btn btn-ghost btn--sm" data-action="recipe-edit" data-recipe-id="${escapeHtml(r.id)}">עריכה</button>
+            <button type="button" class="btn btn-ghost btn--sm" data-action="recipe-copy" data-recipe-id="${escapeHtml(r.id)}">העתקה</button>
+            <button type="button" class="btn btn-ghost btn--sm hourly-edit-delete" data-action="recipe-delete" data-recipe-id="${escapeHtml(r.id)}">מחיקה</button>
           </div>
         </div>
         <details class="recipe-card-detail" data-recipe-id="${escapeHtml(r.id)}" ${open ? "open" : ""}>
@@ -3303,10 +3321,10 @@ function timingManualRowHtml(choreId, subId) {
   const cid = escapeHtml(choreId);
   const sid = escapeHtml(subId || "");
   return `
-    <div class="timing-manual-row">
+    <details class="timing-manual"><summary>רישום ידני</summary><div class="timing-manual-row">
       <input class="input timing-manual-mins" type="number" min="0.1" step="0.1" inputmode="decimal" placeholder="דק׳ מהמכשיר האחר" aria-label="דקות לרישום ידני" data-timing-manual-mins />
-      <button type="button" class="btn btn-ghost" data-action="chore-manual" data-chore-id="${cid}" data-sub-id="${sid}">רישום ידני</button>
-    </div>
+      <button type="button" class="btn btn-ghost" data-action="chore-manual" data-chore-id="${cid}" data-sub-id="${sid}">רישום</button>
+    </div></details>
   `;
 }
 
@@ -3448,8 +3466,7 @@ function renderDailyTimingPage() {
       <div class="timing-group-head">
         <div>
           <div class="timing-group-title">${escapeHtml(group.title)}</div>
-          <div class="timing-meta">טיימר כללי עצמאי: מההתחלה עד הסיום, כולל הפסקות. השלבים בפנים נמדדים בנפרד.</div>
-          <div class="timing-sub-stats">${escapeHtml(formatTimingStatsLine(wStats))}</div>
+                    <div class="timing-sub-stats">${escapeHtml(formatTimingStatsLine(wStats))}</div>
         </div>
         <div class="timing-group-actions">
           ${
@@ -3460,10 +3477,10 @@ function renderDailyTimingPage() {
           }
         </div>
       </div>
-      <div class="timing-manual-row">
+      <details class="timing-manual"><summary>רישום ידני לכל הקבוצה</summary><div class="timing-manual-row">
         <input class="input timing-manual-mins" type="number" min="0.1" step="0.1" inputmode="decimal" placeholder="דק׳ כללי מהמכשיר האחר" aria-label="דקות כלליות לרישום ידני" data-timing-manual-mins />
-        <button type="button" class="btn btn-ghost" data-action="wall-manual" data-group-id="${gid}">רישום ידני לכל הניקיון</button>
-      </div>
+        <button type="button" class="btn btn-ghost" data-action="wall-manual" data-group-id="${gid}">רישום</button>
+      </div></details>
       <div class="timing-group-chores" data-group-chores></div>
     `;
     const holder = wrap.querySelector("[data-group-chores]");

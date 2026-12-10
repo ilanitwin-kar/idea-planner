@@ -13,6 +13,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./design-system.css" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
@@ -27,7 +28,7 @@
             <div id="appScreenTitle" class="title">היום</div>
           </div>
         </div>
-        <button type="button" id="appBackBtn" class="btn btn--secondary app-back-btn hidden" aria-label="חזרה">חזרה ›</button>
+        <button type="button" id="appBackBtn" class="app-back-btn hidden" aria-label="חזרה"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg><span>חזרה</span></button>
       </header>
       <div id="homeTabsBar" class="home-tabs-bar hidden">
         <div class="home-tabs" role="tablist" aria-label="בית">
@@ -429,7 +430,7 @@
         <section id="myDayNowCard" class="myday-now" aria-label="עכשיו בלו״ז" hidden>
           <div class="myday-now-head">
             <div class="myday-now-title">עכשיו בלו״ז</div>
-            <button type="button" id="myDayOpenSchedule" class="myday-now-link">כל הלו״ז ‹</button>
+            <button type="button" id="myDayOpenSchedule" class="myday-now-link">כל הלו״ז</button>
           </div>
           <div id="myDayNowBody" class="myday-now-body"></div>
         </section>
@@ -468,14 +469,17 @@
         </div>
         </div>
 
-        <nav class="myday-tiles" aria-label="יומן ומדידת זמן">
-          <button type="button" id="topNavDailyMaster" class="myday-tile">
-            <span class="myday-tile-title">יומן הימים</span>
-            <span id="myDayJournalHint" class="myday-tile-sub">כל הימים שרשמת</span>
+        <div class="section-label">עוד היום</div>
+        <nav class="group-list myday-links" aria-label="יומן ומדידת זמן">
+          <button type="button" id="topNavDailyMaster" class="group-row">
+            <span class="group-row-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h11a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3z"/><path d="M5 16.5a3 3 0 0 1 3-3h11M9 8.5h6"/></svg></span>
+            <span class="group-row-main"><span class="group-row-title">יומן הימים</span><span id="myDayJournalHint" class="group-row-sub">כל הימים שרשמת</span></span>
+            <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
-          <button type="button" id="topNavTiming" class="myday-tile">
-            <span class="myday-tile-title">מדידת זמן</span>
-            <span class="myday-tile-sub">משימות עם זמן</span>
+          <button type="button" id="topNavTiming" class="group-row">
+            <span class="group-row-ico"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7"/><path d="M12 10v3.5l2.5 1.5M10 3h4M18.5 6.5l1.5-1.5"/></svg></span>
+            <span class="group-row-main"><span class="group-row-title">מדידת זמן</span><span class="group-row-sub">משימות עם זמן</span></span>
+            <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
         </nav>
       </div>
@@ -564,10 +568,10 @@
           </div>
 
           <div id="hourlySlotView" class="hourly-slot hidden" tabindex="-1">
-            <button type="button" id="hourlySlotBack" class="btn btn-ghost hourly-slot-back">← כל היום</button>
+            <button type="button" id="hourlySlotBack" class="btn btn-ghost hourly-slot-back">→ כל היום</button>
             <header id="hourlySlotHead" class="hourly-slot-head"></header>
             <form id="hourlyScheduleAddForm" class="hourly-add-form hourly-slot-add" autocomplete="off">
-              <textarea id="hourlyScheduleTitle" class="input hourly-main-task" rows="3" maxlength="500" required></textarea>
+              <textarea id="hourlyScheduleTitle" class="input hourly-main-task" rows="2" maxlength="500" placeholder="מה בחלון הזה?" required></textarea>
               <label class="checkline hourly-has-time">
                 <input id="hourlyAddHasTime" type="checkbox" />
                 שעה
@@ -812,10 +816,12 @@
 
         <div id="lunchPanelWeek" class="lunch-panel" role="tabpanel">
           <div class="lunch-week-nav">
-            <button type="button" id="lunchWeekPrev" class="btn btn-ghost">שבוע קודם</button>
-            <div id="lunchWeekTitle" class="lunch-week-title"></div>
-            <button type="button" id="lunchWeekNext" class="btn btn-ghost">שבוע הבא</button>
-            <button type="button" id="lunchWeekThis" class="btn btn-ghost">השבוע</button>
+            <button type="button" id="lunchWeekPrev" class="icon-btn icon-btn--nav" aria-label="שבוע קודם" title="שבוע קודם">›</button>
+            <div class="lunch-week-center">
+              <div id="lunchWeekTitle" class="lunch-week-title"></div>
+              <button type="button" id="lunchWeekThis" class="link-btn">השבוע</button>
+            </div>
+            <button type="button" id="lunchWeekNext" class="icon-btn icon-btn--nav" aria-label="שבוע הבא" title="שבוע הבא">‹</button>
           </div>
           <div id="lunchWeekGrid" class="lunch-week-grid"></div>
         </div>
@@ -883,15 +889,15 @@
         <div class="panel-header daily-header">
           <div class="panel-title">משימות עם זמן</div>
         </div>
-        <p class="timing-intro">
+        <details class="hint-details"><summary>איך זה עובד?</summary><p class="timing-intro">
           מדידה של אותה משימה בימים שונים. כותרת «ניקיון» סופרת מההתחלה עד הסיום כולל הפסקות — כמה זמן לקח הכל ביחד. השלבים בפנים (סלון, שירותים…) נמדדים בנפרד, עם פאוז בלי הפסקות.
-        </p>
+        </p></details>
         <form id="timingAddChoreForm" class="add-row timing-add-chore" autocomplete="off">
           <input id="timingNewChoreTitle" class="input" type="text" maxlength="80" placeholder="משימה חדשה תחת ניקיון…" aria-label="שם משימה חדשה תחת ניקיון" />
           <button class="btn" type="submit">הוספה</button>
         </form>
         <div id="dailyTimingCatalog" class="timing-catalog" role="list"></div>
-        <div class="timing-history-head">היסטוריה אחרונה</div>
+        <div class="section-label timing-history-head">היסטוריה אחרונה</div>
         <div id="dailyTimingList" class="timing-list" role="list"></div>
       </div>
     </section>
@@ -970,25 +976,25 @@
           <div class="set-group-title">חשבון, גיבוי והתראות</div>
           <button id="settingsBtn" class="set-row" type="button">
             <span class="set-row-main"><span class="set-row-title">הגדרות, התחברות Google וגיבוי</span><span class="set-row-sub">גיבוי לענן, העדפות לוח שנה</span></span>
-            <span class="set-row-chev" aria-hidden="true">‹</span>
+            <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
           <button id="settingsPushBtn" class="set-row" type="button">
             <span class="set-row-main"><span class="set-row-title">התראות ותזכורות לו״ז</span><span class="set-row-sub">הפעלה וכתובת שרת</span></span>
-            <span class="set-row-chev" aria-hidden="true">‹</span>
+            <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
           <button id="exportPdfBtn" class="set-row" type="button" title="כל הרעיונות והיומן היומי">
             <span class="set-row-main"><span class="set-row-title">ייצוא PDF (מלא)</span><span class="set-row-sub">עותק של כל הנתונים</span></span>
-            <span class="set-row-chev" aria-hidden="true">‹</span>
+            <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
         </div>
 
         <details class="set-legacy">
           <summary>ישן</summary>
           <p class="set-legacy-hint">חלקים שיוצאו מהתפריט הראשי. הנתונים שלהם נשמרים כאן.</p>
-          <button id="legacyIdeasBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">רעיונות</span></span><span class="set-row-chev" aria-hidden="true">‹</span></button>
-          <button id="legacyPantryBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">מלאי בית</span></span><span class="set-row-chev" aria-hidden="true">‹</span></button>
-          <button id="topNavFuture" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">בהמשך — מהרעיונות</span></span><span class="set-row-chev" aria-hidden="true">‹</span></button>
-          <button id="topNavHistory" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">שבוצע — מהרעיונות</span></span><span class="set-row-chev" aria-hidden="true">‹</span></button>
+          <button id="legacyIdeasBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">רעיונות</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
+          <button id="legacyPantryBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">מלאי בית</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
+          <button id="topNavFuture" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">בהמשך — מהרעיונות</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
+          <button id="topNavHistory" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">שבוצע — מהרעיונות</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
         </details>
 
         <div class="set-group set-group--danger">
@@ -1000,9 +1006,9 @@
     </section>
 
     <nav class="bottom-nav" aria-label="תפריט תחתון">
-      <button id="bnDailyToday" class="bn-item active" type="button">היום שלי</button>
-      <button id="bnHome" class="bn-item" type="button">בית</button>
-      <button id="bnSettings" class="bn-item" type="button">הגדרות</button>
+      <button id="bnDailyToday" class="bn-item active" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17M9 15l2 2 4-4"/></svg><span class="bn-label">היום שלי</span></button>
+      <button id="bnHome" class="bn-item" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5H15v-6h-6v6H5.5A1.5 1.5 0 0 1 4 19z"/></svg><span class="bn-label">בית</span></button>
+      <button id="bnSettings" class="bn-item" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2.2"/><circle cx="10" cy="17" r="2.2"/></svg><span class="bn-label">הגדרות</span></button>
     </nav>
 
     <footer class="footer">
