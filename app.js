@@ -223,12 +223,14 @@ function computeIdeaDone(idea) {
 
 function computeTaskDone(task) {
   const subtasks = task.subtasks ?? [];
-  if (subtasks.length === 0) return false;
+  // A task without subtasks is marked done directly via task.done.
+  if (subtasks.length === 0) return !!task.done;
   return subtasks.every((s) => !!s.done);
 }
 
 function setTaskDone(task, done) {
   task.subtasks = task.subtasks ?? [];
+  task.done = !!done;
   for (const sub of task.subtasks) sub.done = !!done;
 }
 
@@ -1517,7 +1519,8 @@ function renderDailyTodayPage() {
   if (swipeArea) {
     let h = 0;
     for (let i = 0; i < viewKey.length; i++) h = (h * 31 + viewKey.charCodeAt(i)) % 360;
-    const accent = `hsla(${h}, 92%, 58%, 0.14)`;
+    // stays within the cherry-pink family (hue 336–352) so the day still feels different
+    const accent = `hsla(${336 + (h % 17)}, 72%, 58%, 0.14)`;
     swipeArea.style.setProperty("--daily-accent", accent);
   }
 
@@ -2746,7 +2749,7 @@ function renderLunchWeekPanel() {
     card.innerHTML = `
       <div class="lunch-day-head">${escapeHtml(formatHebrewDateLabel(dateKey))}</div>
       <ul class="lunch-day-list">${itemsHtml || ""}</ul>
-      <button type="button" class="btn lunch-day-open-compose" data-action="lunch-open-compose" data-date-key="${escapeHtml(dateKey)}">ארוחה ליום</button>
+      <button type="button" class="btn btn--secondary lunch-day-open-compose" data-action="lunch-open-compose" data-date-key="${escapeHtml(dateKey)}">ארוחה ליום</button>
     `;
     grid.appendChild(card);
   }
@@ -2761,7 +2764,7 @@ function renderLunchStockPanel() {
   newCatWrap.innerHTML = `
     <form class="add-row lunch-stock-new-cat" autocomplete="off">
       <input class="input" type="text" maxlength="40" placeholder="קטגוריה חדשה…" required />
-      <button class="btn" type="submit">+ קטגוריה</button>
+      <button class="btn btn--secondary" type="submit">+ קטגוריה</button>
     </form>`;
   root.appendChild(newCatWrap);
   for (const cat of listStockCategories(lunchPlanner)) {
@@ -3273,7 +3276,7 @@ function timingRunButtons(choreId, subId, itemId) {
     return `
       ${clock}
       <span class="timing-paused-tag">מושהה</span>
-      <button type="button" class="btn" data-action="chore-resume" data-chore-id="${cid}" data-sub-id="${sid}">המשך</button>
+      <button type="button" class="btn btn--secondary" data-action="chore-resume" data-chore-id="${cid}" data-sub-id="${sid}">המשך</button>
       <button type="button" class="btn btn-ghost" data-action="chore-stop" data-item-id="${iid}">סיום</button>
     `;
   }
@@ -3353,7 +3356,7 @@ function createTimingChoreCard(chore) {
       <form class="add-row add-row--subtask timing-add-sub" data-timing-add-sub autocomplete="off">
         <input type="hidden" name="choreId" value="${escapeHtml(chore.id)}" />
         <input class="input" name="subTitle" type="text" maxlength="80" placeholder="שלב נוסף (למשל: חלונות)…" aria-label="שלב חדש ב${escapeHtml(chore.title)}" />
-        <button class="btn btn--subtask-add" type="submit">+ שלב</button>
+        <button class="btn btn--secondary btn--subtask-add" type="submit">+ שלב</button>
       </form>
     `;
   return card;
@@ -4398,14 +4401,14 @@ function renderTasks(idea) {
       <div class="row-main">
         <div class="row-title">${escapeHtml(task.title || "ללא שם")}</div>
         <div class="row-meta">
-          <span class="pill">תתי־משימות: ${doneSubs}/${total}</span>
+          ${total > 0 ? `<span class="pill">תתי־משימות: ${doneSubs}/${total}</span>` : ""}
         </div>
         <div class="task-details ${isOpen ? "" : "hidden"}" data-task-details="${task.id}">
           <form class="add-row add-row--subtask" data-add-subtask-form="${task.id}" autocomplete="off">
             <input class="input" name="subtaskTitle" type="text" placeholder="תת־משימה חדשה…" maxlength="160" required />
             <label class="dt-label"><span class="dt-label-text">התחלה</span><input class="dt" name="subtaskStart" type="datetime-local" title="התחלה" /></label>
             <label class="dt-label"><span class="dt-label-text">סיום (רשות)</span><input class="dt" name="subtaskEnd" type="datetime-local" title="סיום (אופציונלי)" /></label>
-            <button class="btn btn--subtask-add" type="submit">הוספת תת־משימה</button>
+            <button class="btn btn--secondary btn--subtask-add" type="submit">הוספת תת־משימה</button>
           </form>
           <div class="subtasks-list" data-subtasks-list="${task.id}"></div>
         </div>
