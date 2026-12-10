@@ -79,6 +79,8 @@ import {
   blockHasTime,
   scheduleDayProgress,
   minutesToTimeString,
+  timeStringToMinutes,
+  windowIdForStartMin,
   formatBlockTimeRange,
   DAY_WINDOWS,
   WORK_LANE,
@@ -521,21 +523,50 @@ const APP_MODES = [
   "hourly-schedule",
   "lunch-planner",
   "recipes",
+  "settings",
 ];
 
 const APP_MODE_ALIASES = {
   "today-tasks": "daily-today",
 };
 
+/** Stage 2: the app always opens on "היום שלי" (mode "daily-today"). */
 function loadAppMode() {
-  try {
-    const v = localStorage.getItem(APP_MODE_KEY);
-    if (APP_MODE_ALIASES[v]) return APP_MODE_ALIASES[v];
-    if (APP_MODES.includes(v)) return v;
-  } catch {
-    /* ignore */
-  }
   return "daily-today";
+}
+
+/** Which bottom-bar button a screen belongs to: "today" | "home" | "settings". */
+function navGroupForMode(mode) {
+  switch (mode) {
+    case "lunch-planner":
+    case "recipes":
+      return "home";
+    case "settings":
+    case "ideas":
+    case "pantry":
+    case "daily-future":
+    case "daily-history":
+      return "settings";
+    default:
+      return "today";
+  }
+}
+
+/** Where the "חזרה" button goes from a sub-screen (null = top-level screen). */
+function backTargetForMode(mode) {
+  switch (mode) {
+    case "hourly-schedule":
+    case "daily-master":
+    case "timing":
+      return "daily-today";
+    case "ideas":
+    case "pantry":
+    case "daily-future":
+    case "daily-history":
+      return "settings";
+    default:
+      return null;
+  }
 }
 
 const LAST_CALENDAR_DAY_KEY = "idea-planner:last-known-calendar-day:v1";
@@ -675,32 +706,14 @@ const recipesOpenIds = new Set();
 /** רכיבים שטרם אוחדו למנה — לפי מפתח יום (תכנון שבוע) */
 let lunchDayDraftParts = {};
 
-const HOME_TAB_KEY = "idea-planner:home-tab:v1";
-function loadHomeTab() {
-  try {
-    const v = localStorage.getItem(HOME_TAB_KEY);
-    if (v === "pantry" || v === "lunch") return v;
-  } catch {
-    /* ignore */
-  }
-  return "lunch";
-}
-let homeTab = loadHomeTab();
-if (appMode === "pantry") homeTab = "pantry";
-else if (appMode === "lunch-planner") homeTab = "lunch";
-function persistHomeTab() {
-  try {
-    localStorage.setItem(HOME_TAB_KEY, homeTab);
-  } catch {
-    /* ignore */
-  }
-}
+/** "lunch" | "recipes" — which inner page of בית was open last (session only). */
+let homeTab = "lunch";
+if (appMode === "recipes") homeTab = "recipes";
 function homeTabToMode(tab = homeTab) {
-  return tab === "pantry" ? "pantry" : "lunch-planner";
+  return tab === "recipes" ? "recipes" : "lunch-planner";
 }
 function setHomeTab(tab) {
-  homeTab = tab === "pantry" ? "pantry" : "lunch";
-  persistHomeTab();
+  homeTab = tab === "recipes" ? "recipes" : "lunch";
   setAppMode(homeTabToMode());
 }
 
@@ -1224,26 +1237,28 @@ function formatHebrewDateLabel(dateKey) {
 function screenTitleForMode(mode) {
   switch (mode) {
     case "daily-today":
-      return "היום";
+      return "היום שלי";
     case "hourly-schedule":
       return "לו״ז";
     case "lunch-planner":
-    case "pantry":
-      return "בית";
-    case "ideas":
-      return "רעיונות";
-    case "daily-master":
-      return "כל הימים";
-    case "timing":
-      return "משימות עם זמן";
     case "recipes":
-      return "מתכונים";
+      return "בית";
+    case "settings":
+      return "הגדרות";
+    case "ideas":
+      return "רעיונות · ישן";
+    case "pantry":
+      return "מלאי בית · ישן";
+    case "daily-master":
+      return "יומן הימים";
+    case "timing":
+      return "מדידת זמן";
     case "daily-future":
-      return "בהמשך";
+      return "בהמשך · ישן";
     case "daily-history":
-      return "שבוצע";
+      return "שבוצע · ישן";
     default:
-      return "היום";
+      return "היום שלי";
   }
 }
 
@@ -1254,22 +1269,28 @@ function syncHeaderScreenTitle() {
 
 function syncHomeTabsBar() {
   const bar = document.getElementById("homeTabsBar");
-  const onHome = appMode === "lunch-planner" || appMode === "pantry";
+  const onHome = appMode === "lunch-planner" || appMode === "recipes";
   bar?.classList.toggle("hidden", !onHome);
   const lunchBtn = document.getElementById("homeTabLunch");
-  const pantryBtn = document.getElementById("homeTabPantry");
+  const recipesBtn = document.getElementById("homeTabRecipes");
   const lunchOn = appMode === "lunch-planner";
+  const recipesOn = appMode === "recipes";
   lunchBtn?.classList.toggle("active", lunchOn);
-  pantryBtn?.classList.toggle("active", !lunchOn && appMode === "pantry");
+  recipesBtn?.classList.toggle("active", recipesOn);
   lunchBtn?.setAttribute("aria-selected", lunchOn ? "true" : "false");
-  pantryBtn?.setAttribute("aria-selected", !lunchOn && appMode === "pantry" ? "true" : "false");
+  recipesBtn?.setAttribute("aria-selected", recipesOn ? "true" : "false");
+}
+
+function syncBackButton() {
+  const btn = document.getElementById("appBackBtn");
+  if (!btn) return;
+  btn.classList.toggle("hidden", !backTargetForMode(appMode));
 }
 
 function setAppMode(mode) {
   if (APP_MODE_ALIASES[mode]) mode = APP_MODE_ALIASES[mode];
   if (mode === "lunch-planner") homeTab = "lunch";
-  if (mode === "pantry") homeTab = "pantry";
-  if (mode === "lunch-planner" || mode === "pantry") persistHomeTab();
+  if (mode === "recipes") homeTab = "recipes";
   appMode = mode;
   try {
     localStorage.setItem(APP_MODE_KEY, mode);
@@ -1277,31 +1298,28 @@ function setAppMode(mode) {
     /* ignore */
   }
   document.body.classList.toggle("app-mode-ideas", mode === "ideas");
-  document.body.classList.toggle("app-mode-home", mode === "lunch-planner" || mode === "pantry");
+  document.body.classList.toggle("app-mode-home", mode === "lunch-planner" || mode === "recipes");
   if (mode === "ideas" && isMobile()) mobile.screen = "ideas";
   syncAppNavActive();
   syncHeaderScreenTitle();
   syncHomeTabsBar();
+  syncBackButton();
   window.scrollTo({ top: 0, behavior: "smooth" });
   render();
 }
 
 function syncAppNavActive() {
-  const pairs = [
-    ["daily-today", "bnDailyToday"],
-    ["hourly-schedule", "bnHourlySchedule"],
-    ["ideas", "bnIdeas"],
-    ["daily-future", "topNavFuture"],
-    ["daily-history", "topNavHistory"],
-    ["daily-master", "topNavDailyMaster"],
-    ["timing", "topNavTiming"],
-    ["recipes", "topNavRecipes"],
-  ];
-  for (const [m, id] of pairs) {
-    document.getElementById(id)?.classList.toggle("active", appMode === m);
+  const group = navGroupForMode(appMode);
+  document.getElementById("bnDailyToday")?.classList.toggle("active", group === "today");
+  document.getElementById("bnHome")?.classList.toggle("active", group === "home");
+  document.getElementById("bnSettings")?.classList.toggle("active", group === "settings");
+  for (const [id, btn] of [
+    ["bnDailyToday", "today"],
+    ["bnHome", "home"],
+    ["bnSettings", "settings"],
+  ]) {
+    document.getElementById(id)?.setAttribute("aria-current", group === btn ? "page" : "false");
   }
-  const homeOn = appMode === "lunch-planner" || appMode === "pantry";
-  document.getElementById("bnHome")?.classList.toggle("active", homeOn);
 }
 
 function updateAppViewsVisibility() {
@@ -1315,8 +1333,10 @@ function updateAppViewsVisibility() {
   document.getElementById("viewHourlySchedule")?.classList.toggle("hidden", appMode !== "hourly-schedule");
   document.getElementById("viewLunchPlanner")?.classList.toggle("hidden", appMode !== "lunch-planner");
   document.getElementById("viewRecipes")?.classList.toggle("hidden", appMode !== "recipes");
+  document.getElementById("viewSettings")?.classList.toggle("hidden", appMode !== "settings");
   syncHeaderScreenTitle();
   syncHomeTabsBar();
+  syncBackButton();
 }
 
 function dayItemLabel(it) {
@@ -1501,6 +1521,62 @@ function syncDailyTodayFormPlaceSelect(dateKey) {
   }
 }
 
+function myDayGreetingText(now = new Date()) {
+  const h = now.getHours();
+  if (h >= 5 && h < 12) return "בוקר טוב";
+  if (h >= 12 && h < 17) return "צהריים טובים";
+  if (h >= 17 && h < 21) return "ערב טוב";
+  return "לילה טוב";
+}
+
+/** Greeting, "עכשיו בלו״ז" card, task count + progress bar on the home screen. */
+function renderMyDayHeader(viewKey, calendarToday, pr) {
+  const helloEl = document.getElementById("myDayHello");
+  const dateEl = document.getElementById("myDayDate");
+  if (helloEl) helloEl.textContent = `${myDayGreetingText()}, אילנית`;
+  if (dateEl) {
+    dateEl.textContent = new Date().toLocaleDateString("he-IL", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+  }
+
+  const countEl = document.getElementById("dailyTodayCount");
+  const barEl = document.getElementById("dailyTodayBar");
+  if (countEl) countEl.textContent = pr.total ? `${pr.done}/${pr.total}` : "";
+  if (barEl) barEl.style.width = pr.total ? `${Math.round((pr.done / pr.total) * 100)}%` : "0%";
+
+  const journalHint = document.getElementById("myDayJournalHint");
+  if (journalHint) {
+    const nDays = Object.keys(dayJournal?.days ?? {}).length;
+    journalHint.textContent = nDays ? `${nDays} ימים ביומן` : "כל הימים שרשמת";
+  }
+
+  const card = document.getElementById("myDayNowCard");
+  const body = document.getElementById("myDayNowBody");
+  if (!card || !body) return;
+  if (viewKey !== calendarToday) {
+    card.hidden = true;
+    return;
+  }
+  const planKey = planDateKeyNow();
+  const nn = nowAndNextOnDay(hourlySchedule, planKey, planMinutesNow());
+  let nowTxt = "";
+  if (nn.current) nowTxt = `${nn.current.title} · ${formatBlockTimeRange(nn.current)}`;
+  else if (nn.winNow) nowTxt = `${nn.winNow.label} · ${nn.winNow.from}–${nn.winNow.to}`;
+  let nextTxt = "";
+  if (nn.next) nextTxt = `${nn.next.title} · ${formatBlockTimeRange(nn.next)}`;
+  else if (nn.winNext) nextTxt = `${nn.winNext.label} · ${nn.winNext.from}`;
+  const rows = [];
+  if (nowTxt) rows.push(`<div class="myday-now-row"><span class="myday-now-kicker">עכשיו</span><span class="myday-now-text">${escapeHtml(nowTxt)}</span></div>`);
+  if (nextTxt) rows.push(`<div class="myday-now-row"><span class="myday-now-kicker">הבא</span><span class="myday-now-text">${escapeHtml(nextTxt)}</span></div>`);
+  if (!rows.length) rows.push(`<div class="myday-now-row myday-now-row--empty">אין עוד פריטים בלו״ז להיום.</div>`);
+  body.innerHTML = rows.join("");
+  card.hidden = false;
+}
+
 function renderDailyTodayPage() {
   const calendarToday = localDateKey();
   const viewKey = dailyBrowseDateKey;
@@ -1508,7 +1584,7 @@ function renderDailyTodayPage() {
   const progEl = document.getElementById("dailyTodayProgress");
   const jumpBtn = document.getElementById("dailyJumpToday");
 
-  if (titleEl) titleEl.textContent = formatHebrewDateShort(viewKey);
+  if (titleEl) titleEl.textContent = viewKey === calendarToday ? "המשימות של היום" : formatHebrewDateShort(viewKey);
   if (jumpBtn) {
     const showJump = viewKey !== calendarToday;
     jumpBtn.classList.toggle("hidden", !showJump);
@@ -1524,7 +1600,7 @@ function renderDailyTodayPage() {
     swipeArea.style.setProperty("--daily-accent", accent);
   }
 
-  renderDayItemsList(document.getElementById("dailyTodayList"), viewKey, { hideDone: true });
+  renderDayItemsList(document.getElementById("dailyTodayList"), viewKey, { hideDone: false });
   const pr = dayProgress(dayJournal, viewKey);
   if (progEl) {
     if (!pr.total) {
@@ -1536,28 +1612,7 @@ function renderDailyTodayPage() {
   }
   syncDailyTodayFormPlaceSelect(viewKey);
 
-  const nextEl = document.getElementById("dailyTodayNextHourly");
-  if (nextEl) {
-    if (viewKey !== calendarToday) {
-      nextEl.classList.add("hidden");
-      nextEl.textContent = "";
-    } else {
-      const planKey = planDateKeyNow();
-      const nn = nowAndNextOnDay(hourlySchedule, planKey, planMinutesNow());
-      const bits = [];
-      if (nn.current) bits.push(`עכשיו: ${nn.current.title} · ${formatBlockTimeRange(nn.current)}`);
-      else if (nn.winNow) bits.push(`עכשיו: ${nn.winNow.label} · ${nn.winNow.from}–${nn.winNow.to}`);
-      if (nn.next) bits.push(`הבא: ${nn.next.title} · ${formatBlockTimeRange(nn.next)}`);
-      else if (nn.winNext) bits.push(`הבא: ${nn.winNext.label} · ${nn.winNext.from}`);
-      if (!bits.length) {
-        nextEl.classList.add("hidden");
-        nextEl.textContent = "";
-      } else {
-        nextEl.classList.remove("hidden");
-        nextEl.textContent = bits.join("  ·  ");
-      }
-    }
-  }
+  renderMyDayHeader(viewKey, calendarToday, pr);
 
   const ideasBlock = document.getElementById("dailyTodayIdeasBlock");
   if (viewKey !== calendarToday) {
@@ -5227,16 +5282,21 @@ function wireGlobalHandlers() {
     document.getElementById(id)?.addEventListener("click", () => setAppMode(mode));
   };
   bindAppMode("bnDailyToday", "daily-today");
-  bindAppMode("bnHourlySchedule", "hourly-schedule");
-  bindAppMode("bnIdeas", "ideas");
+  bindAppMode("bnSettings", "settings");
+  bindAppMode("myDayOpenSchedule", "hourly-schedule");
+  bindAppMode("legacyIdeasBtn", "ideas");
+  bindAppMode("legacyPantryBtn", "pantry");
   bindAppMode("topNavFuture", "daily-future");
   bindAppMode("topNavHistory", "daily-history");
   bindAppMode("topNavDailyMaster", "daily-master");
   bindAppMode("topNavTiming", "timing");
-  bindAppMode("topNavRecipes", "recipes");
   document.getElementById("bnHome")?.addEventListener("click", () => setAppMode(homeTabToMode()));
   document.getElementById("homeTabLunch")?.addEventListener("click", () => setHomeTab("lunch"));
-  document.getElementById("homeTabPantry")?.addEventListener("click", () => setHomeTab("pantry"));
+  document.getElementById("homeTabRecipes")?.addEventListener("click", () => setHomeTab("recipes"));
+  document.getElementById("appBackBtn")?.addEventListener("click", () => {
+    const target = backTargetForMode(appMode);
+    if (target) setAppMode(target);
+  });
 
   document.querySelectorAll(".lunch-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -6524,6 +6584,63 @@ function wireGlobalHandlers() {
     render();
   });
 
+  // ---- Stage 2: floating "+" quick add (task for the day / schedule item) ----
+  {
+    const dlg = document.getElementById("quickAddDialog");
+    const titleEl = document.getElementById("quickAddTitle");
+    const timeWrap = document.getElementById("quickAddTimeWrap");
+    const timeEl = document.getElementById("quickAddTime");
+    let kind = "task";
+    const setKind = (k) => {
+      kind = k === "sched" ? "sched" : "task";
+      document.getElementById("quickAddKindTask")?.classList.toggle("active", kind === "task");
+      document.getElementById("quickAddKindSched")?.classList.toggle("active", kind === "sched");
+      timeWrap?.classList.toggle("hidden", kind !== "sched");
+    };
+    document.getElementById("quickAddKindTask")?.addEventListener("click", () => setKind("task"));
+    document.getElementById("quickAddKindSched")?.addEventListener("click", () => setKind("sched"));
+    document.getElementById("quickAddFab")?.addEventListener("click", () => {
+      if (!(dlg instanceof HTMLDialogElement)) return;
+      if (titleEl) titleEl.value = "";
+      if (timeEl) timeEl.value = "";
+      setKind("task");
+      dlg.showModal();
+      titleEl?.focus();
+    });
+    document.getElementById("quickAddCancel")?.addEventListener("click", () => dlg?.close?.());
+    document.getElementById("quickAddForm")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const title = String(titleEl?.value ?? "").trim();
+      if (!title) return;
+      const dateKey = dailyBrowseDateKey;
+      if (kind === "task") {
+        addDayItem(dayJournal, dateKey, uid("ditem"), title);
+        persistDayJournal();
+        toast("נוספה משימה.");
+      } else {
+        const timeVal = String(timeEl?.value ?? "").trim();
+        const startMin = timeVal ? timeStringToMinutes(timeVal) : null;
+        let slot = startMin != null ? windowIdForStartMin(startMin) : null;
+        if (!slot) slot = nowAndNextOnDay(hourlySchedule, dateKey, planMinutesNow()).winNow?.id ?? "midday";
+        const ok = addScheduleBlock(hourlySchedule, dateKey, uid("hs"), title, startMin, { lane: "slot", slot });
+        if (!ok) {
+          toast("לא נוסף — בדקי את הטקסט.");
+          return;
+        }
+        persistHourlySchedule();
+        toast("נוסף ללו״ז.");
+      }
+      dlg?.close?.();
+      render();
+    });
+  }
+
+  // ---- Stage 2: settings screen shortcuts ----
+  document.getElementById("settingsPushBtn")?.addEventListener("click", () => {
+    document.getElementById("settingsBtn")?.click();
+    setTimeout(() => document.getElementById("pushNotifyStatus")?.scrollIntoView({ block: "center" }), 60);
+  });
+
   document.getElementById("dailyDayPrev")?.addEventListener("click", () => shiftDailyBrowse(-1));
   document.getElementById("dailyDayNext")?.addEventListener("click", () => shiftDailyBrowse(1));
   document.getElementById("dailyJumpToday")?.addEventListener("click", () => {
@@ -6639,7 +6756,7 @@ function render() {
   updateAppViewsVisibility();
   syncAppNavActive();
   document.body.classList.toggle("app-mode-ideas", appMode === "ideas");
-  document.body.classList.toggle("app-mode-home", appMode === "lunch-planner" || appMode === "pantry");
+  document.body.classList.toggle("app-mode-home", appMode === "lunch-planner" || appMode === "recipes");
 
   if (appMode === "ideas") {
     ensureSelection();
