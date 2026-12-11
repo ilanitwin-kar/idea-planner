@@ -3,8 +3,11 @@ import {
   recipeV2, sanitizeV2, autoLinkRefs, legacyFieldsFromV2, parseRecipeTextLocal, fromAiRecipe,
   PAN_SHAPES, TIMER_KINDS, UNITS, panLabel, scaleFactor, ingredientAmountText, ingredientText, gramsText,
   fmtNum, loadProgress, saveProgress, detectTimer,
+  activeRecipes, stageLabel, timerLeftMs, endedAgoText,
 } from "./recipe-model.js";
-import { applyDictationCommands, joinDictation, DICTATION_COMMANDS } from "./lib/dictation.js";
+import { loadPhotos, savePhotos, deletePhotos, photosCached } from "./recipe-photos.js";
+import { installAudioUnlock, unlockAudio, startRinging, stopRinging } from "./timer-alarm.js";
+import { applyDictationCommands, joinDictation, liveDisplay, DICTATION_COMMANDS } from "./lib/dictation.js";
 
 let ctx = null;
 let layer = null;
@@ -14,11 +17,17 @@ let draft = null; // review draft {id?, title, notes, v2, banner}
 const timers = new Map(); // id → {id, recipeId, label, kind, endsAt, done}
 let tickHandle = null;
 let wakeLock = null;
+let alarmEl = null;
+let activeEl = null;
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const ICON = {
   back: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chev: '<svg class="ico rv-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10 11v5M14 11v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  up: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  down: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5a2 2 0 013 3L8 19l-4 1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
   close: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   timer: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 9v4l2.5 2M10 3h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
   list: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7h11M9 12h11M9 17h11M4.5 7h.01M4.5 12h.01M4.5 17h.01" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -56,13 +65,33 @@ export function initRecipesUi(c) {
   layer.addEventListener("input", onLayerInput);
   layer.addEventListener("change", onLayerChange);
   sheet.addEventListener("click", onSheetClick);
+  installAudioUnlock();
+  alarmEl = document.createElement("div");
+  alarmEl.id = "rvAlarm";
+  alarmEl.className = "rv-alarm";
+  alarmEl.hidden = true;
+  alarmEl.setAttribute("dir", "rtl");
+  alarmEl.setAttribute("role", "alertdialog");
+  alarmEl.setAttribute("aria-live", "assertive");
+  alarmEl.addEventListener("click", onAlarmClick);
+  document.body.appendChild(alarmEl);
+  activeEl = document.createElement("div");
+  activeEl.id = "rvActive";
+  activeEl.className = "rv-active";
+  activeEl.hidden = true;
+  activeEl.setAttribute("dir", "rtl");
+  activeEl.addEventListener("click", onActiveClick);
+  document.body.appendChild(activeEl);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && screen?.name === "cook") void requestWake();
+    if (document.visibilityState === "visible") { tick(); syncWake(); }
   });
+  window.addEventListener("pageshow", () => { tick(); syncWake(); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !sheet.hidden) closeSheet();
   });
   restoreTimers();
+  tick();
+  renderActive();
 }
 
 const recipes = () => ctx.getState().recipes ?? [];
@@ -99,13 +128,17 @@ function show(name, extra = {}) {
   document.body.classList.add("rv-open");
   paint();
   layer.scrollTop = 0;
+  syncWake();
+  renderActive();
 }
 function closeLayer() {
-  if (screen?.name === "cook") releaseWake();
+  closeSourceViewer();
   screen = null;
   layer.hidden = true;
   layer.innerHTML = "";
   document.body.classList.remove("rv-open");
+  syncWake();
+  renderActive();
   ctx.render();
 }
 function paint() {
@@ -189,10 +222,21 @@ function stepRefsHtml(v2, s, factor, grams) {
     })
     .join("");
 }
+const SCALE_PRESETS = [[0.5, "½"], [1, "×1"], [2, "×2"], [3, "×3"]];
+/** One always-visible "הכפלת כמות" card: ½ / ×1 / ×2 / ×3 / custom, plus pan size (baking) or servings. */
 function scalerHtml(id, v2) {
   const t = targetFor(id, v2);
   const f = scaleFactor(v2, t);
-  const fx = Math.abs(f - 1) < 0.01 ? "כמו במקור" : `×${fmtNum(Math.round(f * 100) / 100)}`;
+  const isOne = Math.abs(f - 1) < 0.01;
+  const fx = isOne ? "כמו במתכון המקורי" : `×${fmtNum(Math.round(f * 100) / 100)}`;
+  const isPreset = SCALE_PRESETS.some(([x]) => Math.abs(x - f) < 0.001);
+  const custom = screen?.customScale || (!isPreset && !!t.factor);
+  const chips = SCALE_PRESETS.map(([x, l]) => `<button type="button" class="rv-chipbtn ${!custom && Math.abs(x - f) < 0.001 ? "is-active" : ""}" data-act="factor" data-f="${x}">${l}</button>`).join("")
+    + `<button type="button" class="rv-chipbtn ${custom ? "is-active" : ""}" data-act="factor-custom">אחר</button>`;
+  const customRow = custom
+    ? `<label class="rv-dim rv-scale-custom"><span>כפל ב־</span><input class="input" type="number" inputmode="decimal" min="0.1" max="20" step="0.1" data-sc-factor value="${esc(fmtNum(f))}"><span>(למשל 1.5)</span></label>`
+    : "";
+  let extra = "";
   if (v2.type === "bake" && v2.pan) {
     const p = t.pan || v2.pan;
     const dims =
@@ -200,25 +244,39 @@ function scalerHtml(id, v2) {
         ? `<label class="rv-dim"><span>קוטר</span><input class="input" type="number" inputmode="decimal" min="8" max="60" data-sc="diameter" value="${esc(p.diameter ?? "")}"><span>ס״מ</span></label>`
         : `<label class="rv-dim"><span>${p.shape === "square" ? "צלע" : "רוחב"}</span><input class="input" type="number" inputmode="decimal" min="8" max="80" data-sc="width" value="${esc(p.width ?? "")}"></label>
            ${p.shape === "square" ? "" : `<span class="rv-x">×</span><label class="rv-dim"><span>אורך</span><input class="input" type="number" inputmode="decimal" min="8" max="80" data-sc="length" value="${esc(p.length ?? "")}"></label>`}<span class="rv-unit">ס״מ</span>`;
-    return `<section class="rv-card rv-scaler">
-      <div class="rv-scaler-head"><span class="section-label">התבנית שלי</span><span class="rv-factor">${fx}</span></div>
-      <div class="segmented rv-seg">${PAN_SHAPES.map((s) => `<button type="button" class="${s.id === p.shape ? "is-active" : ""}" data-sc-shape="${s.id}">${s.label}</button>`).join("")}</div>
-      <div class="rv-dims">${dims}</div>
-      <div class="rv-scaler-foot">במקור: ${esc(panLabel(v2.pan))}${Math.abs(f - 1) >= 0.01 ? ' · <button type="button" class="link-btn" data-act="scale-reset">איפוס</button>' : ""}</div>
-    </section>`;
+    extra = `<div class="rv-scaler-sub">
+        <div class="rv-scaler-subhead">או לפי התבנית שלי <span class="rv-muted">(במקור: ${esc(panLabel(v2.pan))})</span></div>
+        <div class="segmented rv-seg">${PAN_SHAPES.map((x) => `<button type="button" class="${!t.factor && x.id === p.shape ? "is-active" : ""}" data-sc-shape="${x.id}">${x.label}</button>`).join("")}</div>
+        <div class="rv-dims">${dims}</div>
+      </div>`;
+  } else if (v2.servings) {
+    const n = Math.round(v2.servings * f * 100) / 100;
+    extra = `<div class="rv-scaler-sub rv-scaler-servs">
+        <span class="rv-scaler-subhead">מספר מנות <span class="rv-muted">(במקור ${fmtNum(v2.servings)})</span></span>
+        <div class="rv-stepper"><button type="button" class="icon-btn" data-act="serv" data-d="-1" aria-label="פחות">−</button><span class="rv-stepper-n">${fmtNum(n)}</span><button type="button" class="icon-btn" data-act="serv" data-d="1" aria-label="יותר">+</button></div>
+      </div>`;
   }
-  if (v2.servings) {
-    const n = t.servings || v2.servings;
-    return `<section class="rv-card rv-scaler rv-scaler--row">
-      <span class="section-label">מנות</span>
-      <div class="rv-stepper"><button type="button" class="icon-btn" data-act="serv" data-d="-1" aria-label="פחות">−</button><span class="rv-stepper-n">${fmtNum(n)}</span><button type="button" class="icon-btn" data-act="serv" data-d="1" aria-label="יותר">+</button></div>
-      <span class="rv-factor">${fx}</span></section>`;
-  }
-  const cur = t.factor || 1;
-  return `<section class="rv-card rv-scaler rv-scaler--row">
-    <span class="section-label">כמות</span>
-    <div class="segmented rv-seg rv-seg--sm">${[0.5, 1, 1.5, 2].map((x) => `<button type="button" class="${Math.abs(x - cur) < 0.01 ? "is-active" : ""}" data-act="factor" data-f="${x}">×${x === 0.5 ? "½" : x === 1.5 ? "1½" : x}</button>`).join("")}</div>
+  return `<section class="rv-card rv-scaler" id="rvScaler">
+    <div class="rv-scaler-head"><span class="section-label">הכפלת כמות</span><span class="rv-factor">${fx}</span></div>
+    <div class="rv-chiprow" role="group" aria-label="הכפלת כמות">${chips}</div>
+    ${customRow}
+    ${extra}
+    ${!isOne ? '<div class="rv-scaler-foot"><button type="button" class="link-btn" data-act="scale-reset">חזרה לכמות המקורית</button></div>' : ""}
   </section>`;
+}
+/** cover photo + "המקור" (the photographed pages) — photos live in IndexedDB, loaded after the first paint */
+function viewPhotosHtml(id) {
+  const ph = photosCached(id);
+  if (!ph) {
+    void loadPhotos(id).then(() => { if (screen?.name === "view" && screen.id === id) { const y = layer.scrollTop; paint(); layer.scrollTop = y; } });
+    return "";
+  }
+  const cover = ph.cover || "";
+  return `${cover ? `<img class="rv-hero" src="${cover}" alt="">` : ""}${ph.source.length ? sourceButtonHtml(ph.source) : ""}`;
+}
+function sourceButtonHtml(pages) {
+  return `<button type="button" class="rv-source" data-act="source-view" data-i="0">
+      <img src="${pages[0]}" alt=""><span class="rv-source-text"><b>המקור</b><span>${pages.length > 1 ? `${pages.length} דפים — ` : ""}לבדיקה מול המצרכים</span></span>${ICON.chev ?? ""}</button>`;
 }
 function paintView() {
   const rec = findRec(screen.id);
@@ -235,15 +293,16 @@ function paintView() {
   const meta = [v2.ovenTemp ? `תנור ${fmtNum(v2.ovenTemp)}°` : "", v2.steps.length ? `${v2.steps.length} שלבים` : ""].filter(Boolean).join(" · ");
   return `<header class="rv-bar">
       <button type="button" class="rv-back" data-act="close">${ICON.back}<span>מתכונים</span></button>
-      <button type="button" class="link-btn" data-act="edit">עריכה</button>
+      <button type="button" class="btn btn--secondary btn--sm rv-edit-btn" data-act="edit">${ICON.pencil}<span>עריכה</span></button>
     </header>
     <div class="rv-body">
+      ${viewPhotosHtml(rec.id)}
       <h1 class="rv-title">${esc(rec.title)}</h1>
       <div class="rv-meta">${typeTag(v2.type)}${meta ? `<span>${esc(meta)}</span>` : ""}</div>
       ${scalerHtml(rec.id, v2)}
       <div class="section-label">מצרכים</div>
       ${groups.length ? groups.map((g) => `${g.name ? `<div class="rv-group-name">${esc(g.name)}</div>` : ""}<div class="group-list rv-ings">${g.items
-        .map((i) => `<div class="rv-ing"><span class="rv-ing-name">${esc(i.name)}</span><span class="rv-ing-amt">${esc(ingredientAmountText(i, f) || "")}</span></div>`)
+        .map((i) => `<div class="rv-ing"><span class="rv-ing-name">${esc(i.name)}</span><span class="rv-ing-amt">${esc(gramsText(i, f) || "")}</span></div>`)
         .join("")}</div>`).join("") : '<div class="rv-muted">אין מצרכים.</div>'}
       <div class="section-label">אופן הכנה</div>
       ${v2.steps.length ? `<ol class="rv-steps">${v2.steps
@@ -324,17 +383,16 @@ function paintInput() {
     <div class="rv-cta"><button type="button" class="btn rv-cta-main" data-act="parse" ${canGo && !s.busy ? "" : "disabled"}>${s.busy ? '<span class="rv-spin"></span> מפענחת…' : s.kind === "url" ? "ייבוא" : "פענוח"}</button></div>`;
 }
 
-async function downscale(file) {
+async function downscale(file, max = 1600, q = 0.82) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-    const max = 1600;
     const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement("canvas");
     c.width = Math.round(img.naturalWidth * k);
     c.height = Math.round(img.naturalHeight * k);
     c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-    return c.toDataURL("image/jpeg", 0.82);
+    return c.toDataURL("image/jpeg", q);
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -360,14 +418,13 @@ function startListening() {
         if (r.isFinal) s.live.raw = `${s.live.raw} ${r[0].transcript.trim()}`.trim();
         else interim += r[0].transcript;
       }
-      const base = joinDictation(s.live.base, applyDictationCommands(s.live.raw));
-      s.text = base;
+      // show confirmed AND in-flight words in the box right away (on phones most words stay "interim" until a pause)
+      const shown = liveDisplay(s.live.base, s.live.raw, interim);
+      s.text = shown;
       s.interim = interim;
       const ta = layer.querySelector('[data-in="text"]');
-      if (ta && document.activeElement !== ta) { ta.value = base; ta.scrollTop = ta.scrollHeight; }
-      const im = layer.querySelector("[data-interim]");
-      if (im) im.textContent = interim;
-      layer.querySelector('[data-act="parse"]')?.toggleAttribute("disabled", !base.trim());
+      if (ta) { ta.value = shown; ta.scrollTop = ta.scrollHeight; }
+      layer.querySelector('[data-act="parse"]')?.toggleAttribute("disabled", !shown.trim());
     };
     recognition.onerror = (ev) => {
       if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
@@ -471,7 +528,11 @@ async function runParse() {
     data = await r.json().catch(() => null);
     if (!r.ok || !data?.recipe) throw Object.assign(new Error("parse"), { data, status: r.status });
     const out = fromAiRecipe(data.recipe, s.kind, s.kind === "url" ? payload.url : "");
-    openReview({ ...out, banner: "", transcript: s.kind === "voice" ? data.text || s.text : undefined });
+    openReview({
+      ...out, banner: "", transcript: s.kind === "voice" ? data.text || s.text : undefined,
+      // keep the photographed pages with the recipe (stored in IndexedDB on save)
+      photos: s.kind === "photo" ? { source: [...s.images], cover: "", loaded: true, dirty: true } : undefined,
+    });
   } catch (err) {
     const d = err.data || data;
     const fallback = d?.fallbackText || (s.kind === "text" || s.kind === "voice" ? s.text : "");
@@ -495,8 +556,17 @@ const blankIng = () => ({ id: `i_${Date.now().toString(36)}${Math.random().toStr
 const blankStep = () => ({ id: `s_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, text: "", refs: [], timer: null, temp: null });
 
 function openReview(d) {
-  draft = { ...d, v2: JSON.parse(JSON.stringify(d.v2)) };
+  const mine = { ...d, v2: JSON.parse(JSON.stringify(d.v2)) };
+  if (!mine.photos) mine.photos = { source: [], cover: "", loaded: !mine.id, dirty: false };
+  draft = mine;
   show("review");
+  if (mine.id && !mine.photos.loaded) {
+    void loadPhotos(mine.id).then((p) => {
+      if (draft !== mine || mine.photos.loaded) return;
+      mine.photos = { ...p, loaded: true, dirty: false };
+      if (screen?.name === "review") { syncReview(); const y = layer.scrollTop; paint(); layer.scrollTop = y; }
+    });
+  }
 }
 function syncReview() {
   if (!draft) return;
@@ -529,6 +599,18 @@ function syncReview() {
     s.timer = mins ? { minutes: mins, kind: row.querySelector('[data-f="kind"]').value || "cooking" } : null;
   });
 }
+function photoBlockHtml(d) {
+  const ph = d.photos;
+  const cover = ph.cover || ph.source[0] || "";
+  return `<div class="rv-photo-edit">
+      ${cover ? `<img class="rv-photo-prev" src="${cover}" alt="תמונת המתכון">` : `<div class="rv-photo-empty">${ICON.camera}<span>${ph.loaded ? "אין תמונה" : "טוענת…"}</span></div>`}
+      <div class="rv-photo-actions">
+        <label class="btn btn--secondary btn--sm">${ICON.camera}<span>${ph.cover ? "החלפת תמונה" : "תמונת המתכון"}</span><input type="file" accept="image/*" data-rf-photo hidden></label>
+        ${ph.cover ? '<button type="button" class="btn btn--secondary btn--sm" data-act="photo-remove">הסרת התמונה</button>' : ""}
+      </div>
+    </div>
+    ${ph.source.length ? `<div class="rv-source-edit">${sourceButtonHtml(ph.source)}<button type="button" class="link-btn link-btn--danger" data-act="source-remove">הסרת תמונות המקור</button></div>` : ""}`;
+}
 function paintReview() {
   const d = draft;
   const v = d.v2;
@@ -541,6 +623,7 @@ function paintReview() {
     </header>
     <div class="rv-body rv-review">
       ${d.banner ? `<div class="rv-banner">${esc(d.banner)}</div>` : v.source.kind !== "manual" && !d.id ? `<div class="rv-banner rv-banner--ok">פוענח ${srcLabel}. עברי על הפרטים ותקני מה שצריך.${typeof d.transcript === "string" ? " התמלול המלא בתחתית." : ""}</div>` : ""}
+      ${photoBlockHtml(d)}
       <div class="group-list rv-form">
         <label class="rv-field"><span>שם</span><input class="input" data-rf="title" maxlength="120" value="${esc(d.title)}" placeholder="למשל: עוגת שמרים"></label>
         <div class="rv-field"><span>סוג</span><div class="segmented rv-seg rv-seg--sm">
@@ -566,7 +649,11 @@ function paintReview() {
           </div>
           <div class="rv-edit-line rv-edit-line--sub">
             <input class="input input--sm rv-grow" data-f="group" value="${esc(i.group)}" placeholder="קבוצה (לבצק, לקרם…)" aria-label="קבוצה">
+          </div>
+          <div class="rv-edit-line rv-edit-line--tools">
             <label class="rv-taste"><input type="checkbox" data-f="taste" ${i.toTaste ? "checked" : ""}><span>לפי הטעם</span></label>
+            <button type="button" class="icon-btn rv-mv" data-act="ing-mv" data-d="-1" data-id="${esc(i.id)}" aria-label="הזזה למעלה">${ICON.up}</button>
+            <button type="button" class="icon-btn rv-mv" data-act="ing-mv" data-d="1" data-id="${esc(i.id)}" aria-label="הזזה למטה">${ICON.down}</button>
             <button type="button" class="icon-btn rv-del" data-act="ing-del" data-id="${esc(i.id)}" aria-label="מחיקת מצרך">${ICON.close}</button>
           </div></div>`)
         .join("")}</div>
@@ -582,7 +669,11 @@ function paintReview() {
             <span class="rv-timer-ico">${ICON.timer}</span>
             <input class="input input--sm rv-num" data-f="mins" type="number" inputmode="numeric" value="${esc(s.timer?.minutes ?? "")}" placeholder="דק׳" aria-label="דקות טיימר">
             <select class="input input--sm" data-f="kind" aria-label="סוג טיימר">${TIMER_KINDS.map((k) => `<option value="${k.id}" ${k.id === (s.timer?.kind || (v.type === "bake" ? "other" : "cooking")) ? "selected" : ""}>${k.label}</option>`).join("")}</select>
+          </div>
+          <div class="rv-edit-line rv-edit-line--tools">
             <span class="rv-grow"></span>
+            <button type="button" class="icon-btn rv-mv" data-act="step-mv" data-d="-1" data-id="${esc(s.id)}" aria-label="הזזה למעלה">${ICON.up}</button>
+            <button type="button" class="icon-btn rv-mv" data-act="step-mv" data-d="1" data-id="${esc(s.id)}" aria-label="הזזה למטה">${ICON.down}</button>
             <button type="button" class="icon-btn rv-del" data-act="step-del" data-id="${esc(s.id)}" aria-label="מחיקת שלב">${ICON.close}</button>
           </div>
           ${linked.length ? `<div class="rv-linked">${linked.map((x) => `<span class="rv-chip">${esc(x)}</span>`).join("")}</div>` : ""}
@@ -597,11 +688,12 @@ function paintReview() {
       <textarea class="textarea rv-transcript" data-rf="transcript" rows="7" placeholder="התמלול של ההכתבה">${esc(d.transcript)}</textarea>
       <div class="rv-transcript-bar"><span class="rv-hint">תקני מילים או סימנים ולחצי כדי לפענח מחדש מהתמלול. הפרטים שלמעלה יוחלפו.</span>
         <button type="button" class="btn btn--secondary btn--sm" data-act="reparse" ${d.reparsing || !d.transcript.trim() ? "disabled" : ""}>${d.reparsing ? '<span class="rv-spin rv-spin--dark"></span> מפענחת…' : "פענוח מחדש"}</button></div>` : ""}
+      ${d.id ? `<button type="button" class="btn btn--secondary rv-delete-recipe" data-act="delete-recipe">${ICON.trash}<span>מחיקת המתכון כולו</span></button>` : ""}
       ${v.source.url ? `<div class="rv-hint rv-src">מקור: <a href="${esc(v.source.url)}" target="_blank" rel="noopener" dir="ltr">${esc(v.source.url.replace(/^https?:\/\//, "").slice(0, 60))}</a></div>` : ""}
     </div>
     <div class="rv-cta"><button type="button" class="btn rv-cta-main" data-act="review-save">שמירת מתכון</button></div>`;
 }
-function saveReview() {
+async function saveReview() {
   syncReview();
   const d = draft;
   if (!d.title.trim()) {
@@ -634,6 +726,10 @@ function saveReview() {
     return;
   }
   ctx.persist();
+  if (d.photos?.loaded && d.photos.dirty) {
+    const okPhotos = await savePhotos(rec.id, d.photos);
+    if (!okPhotos) ctx.toast("המתכון נשמר, אבל לא הצלחתי לשמור את התמונות.");
+  }
   draft = null;
   ctx.toast(existing ? "המתכון עודכן." : "המתכון נשמר.");
   show("view", { id: rec.id });
@@ -648,6 +744,7 @@ function patchProgress(id, patch) {
   const all = loadProgress();
   all[id] = { ...(all[id] || {}), ...patch, updatedAt: Date.now() };
   saveProgress(all);
+  renderActive();
 }
 function startCook(id, fresh) {
   const rec = findRec(id);
@@ -661,19 +758,19 @@ function startCook(id, fresh) {
     try { void Notification.requestPermission(); } catch { /* ignore */ }
   }
   show("cook", { id, drawer: false, addTimer: false });
-  void requestWake();
   ensureTick();
 }
-async function requestWake() {
+/** keep the screen on while cooking (cook screen open) or while any timer is running */
+function wantWake() {
+  return document.visibilityState === "visible" && (screen?.name === "cook" || [...timers.values()].some((t) => !t.done && !t.ack));
+}
+async function syncWake() {
   try {
+    if (!wantWake()) { wakeLock?.release?.(); wakeLock = null; return; }
     if (!("wakeLock" in navigator) || wakeLock) return;
     wakeLock = await navigator.wakeLock.request("screen");
     wakeLock.addEventListener?.("release", () => { wakeLock = null; });
   } catch { wakeLock = null; }
-}
-function releaseWake() {
-  try { wakeLock?.release(); } catch { /* ignore */ }
-  wakeLock = null;
 }
 
 function inlineAmounts(v2, s, f, grams) {
@@ -777,7 +874,10 @@ function paintCook() {
     ${drawer}`;
 }
 
-/* ---- timers ---- */
+/* ---- timers ----
+ * Every timer stores an ABSOLUTE end time (endsAt, ms since epoch) in localStorage. Remaining time is always
+ * computed as endsAt − Date.now(), so leaving the recipe, switching apps, locking the phone or reloading never
+ * stops or shifts a timer. A timer that ended while the app was away rings as soon as the app is seen again. */
 
 const TIMER_STORE = "idea-planner:recipe-timers:v1";
 function persistTimers() {
@@ -792,76 +892,262 @@ function restoreTimers() {
 }
 function addTimer({ recipeId, key, label, minutes, kind }) {
   const id = `t_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
-  timers.set(id, { id, recipeId, key, label, kind, minutes, endsAt: Date.now() + minutes * 60000, done: false });
+  timers.set(id, { id, recipeId, key, label, kind, minutes, endsAt: Date.now() + minutes * 60000, done: false, ack: false });
   persistTimers();
   ensureTick();
   unlockAudio();
+  syncWake();
+  renderActive();
   return id;
+}
+function removeTimer(id) {
+  timers.delete(id);
+  persistTimers();
+  syncAlarm();
+  syncWake();
+  renderActive();
 }
 function ensureTick() {
   if (tickHandle) return;
   tickHandle = setInterval(tick, 1000);
 }
+const ringingTimers = () => [...timers.values()].filter((t) => t.done && !t.ack);
+
 function tick() {
   const now = Date.now();
   let changed = false;
   for (const t of timers.values()) {
     if (!t.done && t.endsAt <= now) {
       t.done = true;
+      t.ack = false;
       changed = true;
-      alarm(t);
+      notifyBackground(t);
     }
   }
   if (changed) {
     persistTimers();
     if (screen?.name === "cook") paint();
+    syncWake();
   } else updateTimerDom();
+  syncAlarm();
+  renderActive();
   if (!timers.size) { clearInterval(tickHandle); tickHandle = null; }
 }
 function updateTimerDom() {
   for (const el of layer?.querySelectorAll("[data-timer-left]") ?? []) {
     const t = timers.get(el.dataset.timerLeft);
-    if (t && !t.done) el.textContent = fmtClock(t.endsAt - Date.now());
+    if (t && !t.done) el.textContent = fmtClock(timerLeftMs(t));
   }
 }
-let audioCtx = null;
-function unlockAudio() {
-  try {
-    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === "suspended") void audioCtx.resume();
-  } catch { /* ignore */ }
+
+/* ---- alarm: full-screen, loud, repeating until dismissed ---- */
+
+function syncAlarm() {
+  const list = ringingTimers();
+  if (!list.length) {
+    if (alarmEl && !alarmEl.hidden) { alarmEl.hidden = true; alarmEl.innerHTML = ""; document.body.classList.remove("rv-alarming"); }
+    stopRinging();
+    return;
+  }
+  startRinging();
+  document.body.classList.add("rv-alarming");
+  const now = Date.now();
+  const html = `<div class="rv-alarm-card">
+      <div class="rv-alarm-bell" aria-hidden="true">${ICON.timer}</div>
+      <h2 class="rv-alarm-title">הטיימר הסתיים</h2>
+      <div class="rv-alarm-list">${list
+        .map((t) => {
+          const rec = findRec(t.recipeId);
+          const ago = endedAgoText(t, now);
+          return `<div class="rv-alarm-row"><b>${esc(t.label)}</b><span>${esc(rec?.title || "")}${ago ? `${rec ? " · " : ""}הסתיים ${esc(ago)}` : ""}</span></div>`;
+        })
+        .join("")}</div>
+      <button type="button" class="btn rv-alarm-stop" data-alarm="stop">עצירה</button>
+      <div class="rv-alarm-more">
+        <button type="button" class="btn btn--secondary" data-alarm="snooze">עוד 5 דק׳</button>
+        ${findRec(list[0].recipeId) ? '<button type="button" class="btn btn--secondary" data-alarm="open">למתכון</button>' : ""}
+      </div>
+    </div>`;
+  // avoid re-rendering every second (keeps taps reliable): only when the set/lateness text changed
+  const sig = list.map((t) => `${t.id}:${endedAgoText(t, now)}`).join("|");
+  if (alarmEl.hidden || alarmEl.dataset.sig !== sig) {
+    alarmEl.innerHTML = html;
+    alarmEl.dataset.sig = sig;
+    alarmEl.hidden = false;
+  }
 }
-function beep() {
-  try {
-    unlockAudio();
-    const c = audioCtx;
-    if (!c) return;
-    for (let k = 0; k < 6; k++) {
-      const o = c.createOscillator(), g = c.createGain();
-      o.type = "sine";
-      o.frequency.value = k % 2 ? 660 : 880;
-      const t0 = c.currentTime + k * 0.35;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.3, t0 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.3);
-      o.connect(g).connect(c.destination);
-      o.start(t0);
-      o.stop(t0 + 0.32);
+function onAlarmClick(e) {
+  const b = e.target.closest("[data-alarm]");
+  if (!b) return;
+  const list = ringingTimers();
+  const first = list[0];
+  const act = b.dataset.alarm;
+  if (act === "stop" || act === "snooze" || act === "open") {
+    for (const t of list) {
+      if (act === "snooze") {
+        timers.set(t.id, { ...t, done: false, ack: false, endsAt: Date.now() + 5 * 60000, minutes: 5 });
+      } else t.ack = true;
     }
-  } catch { /* ignore */ }
+    // dismissed timers are removed (their pill just says "finished"); snoozed ones keep running
+    if (act !== "snooze") for (const t of list) timers.delete(t.id);
+    persistTimers();
+    syncAlarm();
+    syncWake();
+    renderActive();
+    if (screen?.name === "cook") paint();
+    if (act === "open" && first) startCook(first.recipeId, false);
+  }
 }
-function alarm(t) {
-  beep();
-  try { navigator.vibrate?.([300, 150, 300, 150, 600]); } catch { /* ignore */ }
+/** a notification when the page is hidden (works while the app is still alive in the background) */
+function notifyBackground(t) {
+  if (document.visibilityState === "visible") return;
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
   const rec = findRec(t.recipeId);
   const body = `${t.label} — הזמן נגמר${rec ? ` (${rec.title})` : ""}`;
-  ctx.toast(`⏰ ${body}`, { durationMs: 8000 });
-  if ("Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
-    navigator.serviceWorker?.getRegistration?.().then((reg) => {
-      if (reg) reg.showNotification("טיימר הסתיים", { body, tag: t.id, renotify: true, vibrate: [300, 150, 300] });
-      else new Notification("טיימר הסתיים", { body });
-    }).catch(() => { try { new Notification("טיימר הסתיים", { body }); } catch { /* ignore */ } });
+  const opts = { body, tag: `timer-${t.id}`, renotify: true, requireInteraction: true, vibrate: [400, 150, 400, 150, 700], icon: "/icons/icon-192.png", data: { url: "/" } };
+  navigator.serviceWorker?.getRegistration?.().then((reg) => {
+    if (reg) reg.showNotification("⏰ הטיימר הסתיים", opts);
+    else new Notification("⏰ הטיימר הסתיים", opts);
+  }).catch(() => { try { new Notification("⏰ הטיימר הסתיים", opts); } catch { /* ignore */ } });
+}
+
+/* ---- full-screen viewer for the photographed source pages ---- */
+let viewerEl = null;
+function openSourceViewer(pages, i = 0) {
+  closeSourceViewer();
+  const st = { i: Math.min(Math.max(i, 0), pages.length - 1), zoom: false, dock: false };
+  viewerEl = document.createElement("div");
+  viewerEl.className = "rv-viewer";
+  viewerEl.setAttribute("dir", "rtl");
+  viewerEl.setAttribute("role", "dialog");
+  const draw = () => {
+    viewerEl.classList.toggle("is-dock", st.dock);
+    viewerEl.classList.toggle("is-zoom", st.zoom);
+    document.body.classList.toggle("rv-src-dock", st.dock);
+    viewerEl.innerHTML = `<div class="rv-viewer-bar">
+        <button type="button" class="rv-viewer-btn" data-v="close">${ICON.close}<span>סגירה</span></button>
+        <span class="rv-viewer-count">${pages.length > 1 ? `דף ${st.i + 1} מתוך ${pages.length}` : "המקור"}</span>
+        <button type="button" class="rv-viewer-btn" data-v="dock">${st.dock ? "מסך מלא" : "לצד המצרכים"}</button>
+      </div>
+      <div class="rv-viewer-stage"><img src="${pages[st.i]}" alt="המקור" data-v="zoom"></div>
+      <div class="rv-viewer-foot">
+        ${pages.length > 1 ? `<button type="button" class="rv-viewer-btn" data-v="next" ${st.i >= pages.length - 1 ? "disabled" : ""}>הדף הבא</button><button type="button" class="rv-viewer-btn" data-v="prev" ${st.i <= 0 ? "disabled" : ""}>הדף הקודם</button>` : ""}
+        <span class="rv-viewer-hint">${st.zoom ? "הקישי על התמונה להקטנה" : "הקישי על התמונה להגדלה"}</span>
+      </div>`;
+  };
+  viewerEl.addEventListener("click", (e) => {
+    const v = e.target.closest("[data-v]")?.dataset.v;
+    if (v === "close") closeSourceViewer();
+    else if (v === "zoom") { st.zoom = !st.zoom; draw(); }
+    else if (v === "dock") { st.dock = !st.dock; st.zoom = false; draw(); }
+    else if (v === "next" && st.i < pages.length - 1) { st.i++; st.zoom = false; draw(); }
+    else if (v === "prev" && st.i > 0) { st.i--; st.zoom = false; draw(); }
+  });
+  draw();
+  document.body.appendChild(viewerEl);
+}
+function closeSourceViewer() {
+  viewerEl?.remove();
+  viewerEl = null;
+  document.body.classList.remove("rv-src-dock");
+}
+
+/* ---- in-app confirm dialog (themed, works in screenshots, unlike window.confirm) ---- */
+function askConfirm({ title, text, ok = "אישור", cancel = "ביטול", danger = false }) {
+  return new Promise((resolve) => {
+    const el = document.createElement("div");
+    el.className = "rv-confirm";
+    el.setAttribute("dir", "rtl");
+    el.setAttribute("role", "alertdialog");
+    el.innerHTML = `<div class="rv-confirm-card"><h3>${esc(title)}</h3><p>${esc(text)}</p>
+      <div class="rv-confirm-btns"><button type="button" class="btn btn--secondary" data-c="no">${esc(cancel)}</button>
+      <button type="button" class="btn ${danger ? "rv-btn-danger" : ""}" data-c="yes">${esc(ok)}</button></div></div>`;
+    const done = (v) => { el.remove(); resolve(v); };
+    el.addEventListener("click", (e) => { const c = e.target.closest("[data-c]")?.dataset.c; if (c) done(c === "yes"); else if (e.target === el) done(false); });
+    document.body.appendChild(el);
+    el.querySelector('[data-c="no"]').focus();
+  });
+}
+async function confirmDelete(id) {
+  const rec = findRec(id);
+  if (!rec) return;
+  const yes = await askConfirm({ title: "למחוק את המתכון?", text: `״${rec.title}״ יימחק לגמרי, כולל ההתקדמות והטיימרים שלו. אי אפשר לבטל.`, ok: "מחיקה", danger: true });
+  if (!yes) return;
+  endCook(id);
+  ctx.deleteRecipe(ctx.getState(), rec.id);
+  const all = loadProgress(); delete all[rec.id]; saveProgress(all);
+  ctx.persist();
+  draft = null;
+  void deletePhotos(rec.id);
+  ctx.toast("המתכון נמחק.");
+  closeLayer();
+}
+
+/* ---- active recipe banner (all screens) ---- */
+
+function renderActive() {
+  if (!activeEl) return;
+  const list = activeRecipes(loadProgress(), recipes()).filter((a) => !(screen?.name === "cook" && screen.id === a.id));
+  if (!list.length) {
+    activeEl.hidden = true;
+    activeEl.innerHTML = "";
+    document.body.classList.remove("rv-banner-on");
+    return;
   }
+  const html = list.slice(0, 3).map(({ id, prog, rec }) => {
+    const v2 = recipeV2(rec);
+    const mine = [...timers.values()].filter((t) => t.recipeId === id && !t.done).sort((a, b) => a.endsAt - b.endsAt);
+    const next = mine[0];
+    const extra = mine.length > 1 ? ` +${mine.length - 1}` : "";
+    return `<div class="rv-active-row">
+      <button type="button" class="rv-active-main" data-active="open" data-id="${esc(id)}">
+        <span class="rv-active-dot" aria-hidden="true"></span>
+        <span class="rv-active-text"><b>${esc(rec.title)}</b><span>${esc(stageLabel(prog, v2))}</span></span>
+        ${next ? `<span class="rv-active-timer" dir="ltr">${ICON.timer}<span data-active-left="${esc(next.id)}">${fmtClock(timerLeftMs(next))}</span>${extra ? `<i>${extra}</i>` : ""}</span>` : ""}
+      </button>
+      <button type="button" class="rv-active-x" data-active="end" data-id="${esc(id)}" aria-label="סיום ההכנה">${ICON.close}</button>
+    </div>`;
+  }).join("");
+  const sig = html.replace(/>\s*\d+:\d\d(?::\d\d)?</g, "><");
+  if (activeEl.dataset.sig !== sig || activeEl.hidden) {
+    activeEl.innerHTML = html;
+    activeEl.dataset.sig = sig;
+    activeEl.hidden = false;
+    document.body.classList.add("rv-banner-on");
+    document.documentElement.style.setProperty("--rv-banner-h", `${activeEl.offsetHeight}px`);
+  }
+  for (const el of activeEl.querySelectorAll("[data-active-left]")) {
+    const t = timers.get(el.dataset.activeLeft);
+    if (t) el.textContent = fmtClock(timerLeftMs(t));
+  }
+}
+function onActiveClick(e) {
+  const b = e.target.closest("[data-active]");
+  if (!b) return;
+  const id = b.dataset.id;
+  if (b.dataset.active === "open") {
+    if (!findRec(id)) return;
+    if (screen && screen.name !== "cook") screen = null;
+    startCook(id, false);
+    return;
+  }
+  if (b.dataset.active === "end") {
+    const rec = findRec(id);
+    if (!confirm(`לסיים את ההכנה של ״${rec?.title ?? ""}״? ההתקדמות והטיימרים שלו יימחקו (המתכון עצמו נשאר).`)) return;
+    endCook(id);
+  }
+}
+/** leave "in progress": clears step progress and this recipe's timers, keeps the chosen scale */
+function endCook(id) {
+  const all = loadProgress();
+  const target = all[id]?.target;
+  all[id] = target ? { target } : {};
+  saveProgress(all);
+  for (const t of [...timers.values()]) if (t.recipeId === id) timers.delete(t.id);
+  persistTimers();
+  syncAlarm();
+  syncWake();
+  renderActive();
 }
 
 /* ============ events ============ */
@@ -879,27 +1165,19 @@ function onLayerClick(e) {
       if (rec) openReview({ id: rec.id, title: rec.title, notes: rec.notes ?? "", v2: recipeV2(rec) });
       return;
     }
-    case "delete": {
-      const rec = findRec(s.id);
-      if (!rec || !confirm(`למחוק את המתכון «${rec.title}»?`)) return;
-      ctx.deleteRecipe(ctx.getState(), rec.id);
-      const all = loadProgress(); delete all[rec.id]; saveProgress(all);
-      ctx.persist();
-      ctx.toast("המתכון נמחק.");
-      closeLayer();
-      return;
-    }
+    case "delete": void confirmDelete(s.id); return;
     case "legacy-kitchen": { const id = s.id; closeLayer(); ctx.openLegacyKitchen(id); return; }
-    case "scale-reset": { const v2 = recipeV2(findRec(s.id)); setTarget(s.id, { pan: { ...v2.pan } }); paint(); return; }
+    case "scale-reset": { s.customScale = false; setTarget(s.id, { factor: 1 }); paint(); return; }
+    case "factor-custom": s.customScale = true; paint(); layer.querySelector("[data-sc-factor]")?.focus(); return;
     case "serv": {
       const v2 = recipeV2(findRec(s.id));
       const t = targetFor(s.id, v2);
-      const n = Math.max(1, (t.servings || v2.servings) + Number(b.dataset.d));
+      const n = Math.max(1, Math.round(v2.servings * scaleFactor(v2, t)) + Number(b.dataset.d));
       setTarget(s.id, { servings: n });
       paint();
       return;
     }
-    case "factor": setTarget(s.id, { factor: Number(b.dataset.f) }); paint(); return;
+    case "factor": s.customScale = false; setTarget(s.id, { factor: Number(b.dataset.f) }); paint(); return;
     case "cook": startCook(s.id, false); return;
     case "cook-restart": startCook(s.id, true); return;
     case "parse": void runParse(); return;
@@ -914,6 +1192,32 @@ function onLayerClick(e) {
     case "manual-fallback": openReview({ title: "", notes: s.text || "", v2: sanitizeV2({ ingredients: [blankIng()], steps: [blankStep()], source: { kind: s.kind } }) }); return;
     case "type": syncReview(); draft.v2.type = b.dataset.t; paint(); return;
     case "ing-add": syncReview(); { const last = draft.v2.ingredients.at(-1); draft.v2.ingredients.push({ ...blankIng(), group: last?.group || "" }); } paint(); layer.querySelector("[data-ing]:last-of-type [data-f='amount']")?.focus(); return;
+    case "ing-mv": case "step-mv": {
+      syncReview();
+      const arr = act === "ing-mv" ? draft.v2.ingredients : draft.v2.steps;
+      const i = arr.findIndex((x) => x.id === b.dataset.id);
+      const j = i + Number(b.dataset.d);
+      if (i < 0 || j < 0 || j >= arr.length) return;
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+      const y = layer.scrollTop;
+      paint();
+      layer.scrollTop = y;
+      layer.querySelector(`[data-act="${act}"][data-id="${b.dataset.id}"][data-d="${b.dataset.d}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    case "photo-remove": syncReview(); draft.photos = { ...draft.photos, cover: "", dirty: true }; paint(); return;
+    case "source-remove":
+      void askConfirm({ title: "להסיר את תמונות המקור?", text: "המתכון עצמו לא ישתנה. אי אפשר לשחזר את התמונות אחרי השמירה.", ok: "הסרה", danger: true }).then((yes) => {
+        if (!yes || !draft) return;
+        syncReview(); draft.photos = { ...draft.photos, source: [], dirty: true }; paint();
+      });
+      return;
+    case "source-view": {
+      const pages = screen?.name === "review" ? draft.photos.source : photosCached(s.id)?.source;
+      if (pages?.length) openSourceViewer(pages, Number(b.dataset.i) || 0);
+      return;
+    }
+    case "delete-recipe": { const id = draft?.id; if (id) void confirmDelete(id); return; }
     case "ing-del": syncReview(); draft.v2.ingredients = draft.v2.ingredients.filter((i) => i.id !== b.dataset.id); paint(); return;
     case "step-add": syncReview(); draft.v2.steps.push(blankStep()); paint(); layer.querySelector("[data-step]:last-of-type textarea")?.focus(); return;
     case "step-del": syncReview(); draft.v2.steps = draft.v2.steps.filter((x) => x.id !== b.dataset.id); paint(); return;
@@ -922,7 +1226,7 @@ function onLayerClick(e) {
       { const id = draft?.id; draft = null; if (id) show("view", { id }); else closeLayer(); }
       return;
     case "review-save": saveReview(); return;
-    case "cook-exit": releaseWake(); show("view", { id: s.id }); return;
+    case "cook-exit": show("view", { id: s.id }); return;
     case "go": patchProgress(s.id, { phase: b.dataset.to, ...(b.dataset.to === "steps" ? { step: progressOf(s.id).step || 0 } : {}) }); paint(); layer.scrollTop = 0; return;
     case "step": {
       const p = progressOf(s.id);
@@ -938,10 +1242,7 @@ function onLayerClick(e) {
     case "jump": patchProgress(s.id, { phase: "steps", step: Number(b.dataset.i) }); s.drawer = false; paint(); return;
     case "drawer": s.drawer = !s.drawer; paint(); return;
     case "finish": {
-      const all = loadProgress(); const target = all[s.id]?.target; all[s.id] = target ? { target } : {}; saveProgress(all);
-      for (const t of [...timers.values()]) if (t.recipeId === s.id && !t.done) timers.delete(t.id);
-      persistTimers();
-      releaseWake();
+      endCook(s.id);
       ctx.toast("בתיאבון! 🍰");
       show("view", { id: s.id });
       return;
@@ -976,8 +1277,7 @@ function onLayerClick(e) {
       const t = timers.get(b.dataset.id);
       if (!t) return;
       if (act === "timer-tap" && !t.done && !e.target.closest(".rv-pill-x")) return;
-      timers.delete(t.id);
-      persistTimers();
+      removeTimer(t.id);
       paint();
       return;
     }
@@ -1023,6 +1323,16 @@ function onLayerInput(e) {
     const ok = screen.kind === "url" ? screen.url.trim() : screen.text.trim() || screen.audio;
     if (btn && !screen.busy) btn.disabled = !ok;
   }
+  if (screen.name === "view" && "scFactor" in el.dataset) {
+    const x = Number(el.value);
+    if (x > 0 && x <= 20) {
+      setTarget(screen.id, { factor: x });
+      // update amounts without repainting (keeps the keyboard open)
+      clearTimeout(onLayerInput.t);
+      onLayerInput.t = setTimeout(() => { const pos = el.selectionStart; const y = layer.scrollTop; paint(); layer.scrollTop = y; const again = layer.querySelector("[data-sc-factor]"); if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch { /* number */ } } }, 500);
+    }
+    return;
+  }
   if (screen.name === "view" && el.dataset.sc) {
     const v2 = recipeV2(findRec(screen.id));
     const t = targetFor(screen.id, v2);
@@ -1043,6 +1353,15 @@ function onLayerInput(e) {
 async function onLayerChange(e) {
   const el = e.target;
   if (!screen) return;
+  if ("rfPhoto" in el.dataset) {
+    const f = el.files?.[0];
+    el.value = "";
+    if (!f || !draft) return;
+    syncReview();
+    try { draft.photos = { ...draft.photos, cover: await downscale(f, 1200, 0.8), dirty: true }; } catch { ctx.toast("לא הצלחתי לקרוא את התמונה."); }
+    if (screen?.name === "review") paint();
+    return;
+  }
   if (el.dataset.in === "photo") {
     const files = [...(el.files || [])].slice(0, 8 - screen.images.length);
     for (const f of files) {

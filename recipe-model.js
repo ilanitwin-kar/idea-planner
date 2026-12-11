@@ -276,6 +276,7 @@ export function panLabel(p) {
 }
 export function scaleFactor(v2, target) {
   if (!target) return 1;
+  if (target.factor) return target.factor; // explicit multiplier (½, ×2, ×3, custom) wins
   if (v2.type === "bake" && target.pan) {
     const a = panArea(v2.pan), b = panArea(target.pan);
     return a && b ? b / a : 1;
@@ -338,31 +339,41 @@ const DENSITY = [
   [/שוקולד צ׳יפס|שוקולד/, { cup: 170, tbsp: 11, tsp: 4 }],
   [/מים|חלב|מיץ|שמנת|יוגורט|רוטב/, { cup: 240, tbsp: 15, tsp: 5 }],
 ];
-/** Returns grams (number) or null when we can't convert sensibly. */
+const LIQUID_RE = /מים|חלב|מיץ|שמנת|יוגורט|רוטב|שמן|קפה|יין|ציר|מרק/;
+const densityFor = (name) => (DENSITY.find(([re]) => re.test(name)) ?? [null, null])[1];
+/**
+ * Grams for an ingredient, or null when we can't tell. Never guesses: cups/spoons are only converted for
+ * ingredients that are in the DENSITY table (no generic fallback), ml only for known liquids.
+ * Stored amounts are never touched — this is display only.
+ */
 export function toGrams(ing, factor = 1) {
   if (ing.amount == null) return null;
   const a = ing.amount * factor;
   switch (ing.unit) {
     case "גרם": return a;
     case "ק״ג": return a * 1000;
-    case "מ״ל": return /שמן/.test(ing.name) ? a * 0.92 : a;
-    case "ליטר": return a * 1000;
+    case "מ״ל": return LIQUID_RE.test(ing.name) ? (/שמן/.test(ing.name) ? a * 0.92 : a) : null;
+    case "ליטר": return LIQUID_RE.test(ing.name) ? a * 1000 : null;
     case "ביצים": return a * 50;
   }
   if (!ing.unit && /ביצ/.test(ing.name)) return a * 50;
-  const d = (DENSITY.find(([re]) => re.test(ing.name)) ?? [null, { cup: 240, tbsp: 15, tsp: 5 }])[1];
+  const d = densityFor(ing.name);
+  if (!d) return null;
   if (ing.unit === "כוס") return a * d.cup;
   if (ing.unit === "כף") return a * d.tbsp;
   if (ing.unit === "כפית") return a * d.tsp;
   return null;
 }
+/** the unit as written, e.g. "1 כוס (≈140 גרם)"; grams are a secondary, approximate hint — omitted when unknown */
 export function gramsText(ing, factor = 1) {
+  const orig = ingredientAmountText(ing, factor);
   const g = toGrams(ing, factor);
-  if (g == null) return ingredientAmountText(ing, factor);
-  const exact = ing.unit === "גרם" || ing.unit === "ק״ג";
+  if (g == null || ing.unit === "גרם" || ing.unit === "ק״ג") return orig;
   const r = g >= 100 ? Math.round(g / 5) * 5 : g >= 10 ? Math.round(g) : Math.round(g * 2) / 2;
-  return `${exact ? "" : "כ־"}${r} גרם`;
+  const gt = r >= 1000 ? `${Math.round(r / 10) / 100} ק״ג` : `${r} גרם`;
+  return `${orig} (≈${gt})`;
 }
+export const ingredientAmountWithGrams = gramsText;
 
 /* ---------------- progress ---------------- */
 
@@ -436,4 +447,41 @@ export function fromAiRecipe(r, sourceKind, url = "") {
   for (const ing of v2.ingredients) { const nid = uid("i"); map[ing.id] = nid; ing.id = nid; }
   for (const s of v2.steps) s.refs = s.refs.map((x) => ({ ...x, ing: map[x.ing] || x.ing })).filter((x) => v2.ingredients.some((i) => i.id === x.ing));
   return { title: String(r?.title ?? "").trim().slice(0, 120), notes: String(r?.notes ?? ""), v2: autoLinkRefs(v2) };
+}
+
+
+/* ---------------- kitchen timers & active recipe (pure helpers) ---------------- */
+
+/** ms left on a stored timer, computed from its absolute end time (survives reloads / backgrounding) */
+export function timerLeftMs(t, now = Date.now()) {
+  return Math.max(0, Number(t?.endsAt || 0) - now);
+}
+/** a timer that reached its end time and has not been dismissed yet */
+export function isRinging(t, now = Date.now()) {
+  return !!t && !t.ack && (t.done || Number(t.endsAt || 0) <= now);
+}
+/** human "ended N min ago" for timers that finished while the app was closed/in background */
+export function endedAgoText(t, now = Date.now()) {
+  const ms = now - Number(t?.endsAt || 0);
+  if (ms < 20000) return "";
+  const m = Math.round(ms / 60000);
+  if (m < 1) return "לפני רגע";
+  if (m < 60) return `לפני ${m} דק׳`;
+  const h = Math.floor(m / 60);
+  return `לפני ${h} ש׳${m % 60 ? ` ${m % 60} דק׳` : ""}`;
+}
+/** stage label of an in-progress recipe for the banner */
+export function stageLabel(prog, v2) {
+  if (!prog?.phase) return "";
+  if (prog.phase === "mise") return "הכנת מצרכים";
+  if (prog.phase === "preheat") return "חימום תנור";
+  const total = v2?.steps?.length || 0;
+  return `שלב ${Math.min((prog.step || 0) + 1, Math.max(total, 1))}/${total}`;
+}
+/** in-progress recipes (started, not finished), newest first */
+export function activeRecipes(progressAll, recipes) {
+  return Object.entries(progressAll || {})
+    .filter(([id, p]) => p && p.phase && recipes.some((r) => r.id === id))
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
+    .map(([id, p]) => ({ id, prog: p, rec: recipes.find((r) => r.id === id) }));
 }
