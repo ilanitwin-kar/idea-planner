@@ -41,3 +41,15 @@ test("retry wrapper is unwrapped", () => {
   const wrap = Object.assign(new Error("Failed after 3 attempts"), { name: "AI_RetryError", lastError: inner });
   assert.equal(hebrewError(wrap).code, "needs_card");
 });
+
+test("403 free-tier model blocked gets its own message", () => {
+  const e = hebrewError(err("GatewayInternalServerError", 403, "Free tier users do not have access to this model. Buy AI Gateway Credit at https://vercel.com/d?... to use it (pricing: https://vercel.com/ai-gateway/models/openai/gpt-5.6-terra), or switch to a model available on the free tier: https://vercel.com/ai-gateway/models?freeTier=true."));
+  assert.equal(e.code, "model_not_free");
+  assert.doesNotMatch(e.error, /נגמרו/);
+});
+
+test("default models are free-tier ones (no gemini-3.x / gpt-5.6 / gpt-transcribe)", async () => {
+  const m = await import("../lib/recipe-ai.js");
+  assert.equal(m.PARSE_MODEL, "google/gemini-2.5-flash");
+  for (const id of [...m.PARSE_MODELS, ...m.TRANSCRIBE_MODELS]) assert.doesNotMatch(id, /gemini-3|gpt-5\.6|gpt-transcribe/);
+});
