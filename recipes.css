@@ -249,3 +249,22 @@ body.rv-open .bottom-nav, body.rv-open .fab{ display: none !important; }
 .rv-field .rv-inline .rv-num{ width: 56px; padding-inline: 4px; }
 .rv-field > span:first-child{ flex-basis: 48px; }
 .rv-in-amt{ display: inline; padding: 1px 6px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+/* dictation: transcript box, spoken-commands tip, review transcript */
+.rv-transcript{ white-space: pre-wrap; unicode-bidi: plaintext; }
+textarea.rv-transcript:not(.rv-big-text){ min-height: 120px; font-size: var(--fs-sm); line-height: 1.6; }
+.rv-voice-mode{ min-height: 44px; display: inline-flex; align-items: center; font-size: var(--fs-sm); color: var(--ink-soft); }
+.rv-tip{ background: var(--card); border-radius: var(--r-md); box-shadow: inset 0 0 0 1px var(--line-soft); }
+.rv-tip-head{ display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 44px; padding: var(--sp-2) var(--sp-3); border: 0; background: transparent; font: inherit; color: var(--ink); text-align: start; cursor: pointer; }
+.rv-tip-title{ font-size: var(--fs-sm); font-weight: var(--fw-medium); flex: 0 0 auto; }
+.rv-tip-quick{ display: flex; flex-wrap: wrap; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.rv-tip-quick .rv-chip{ background: var(--fill); color: var(--ink-soft); }
+.rv-tip-more{ flex: 0 0 auto; font-size: var(--fs-xs); color: var(--ink-soft); }
+.rv-tip-list{ padding: 0 var(--sp-3) var(--sp-3); display: flex; flex-direction: column; }
+.rv-tip-row{ display: grid; grid-template-columns: minmax(0, 1fr) 28px; gap: 2px var(--sp-2); align-items: baseline; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: var(--fs-sm); }
+.rv-tip-gives{ direction: ltr; unicode-bidi: bidi-override; justify-self: end; font-weight: var(--fw-bold); color: var(--ink); text-align: center; }
+.rv-tip-note{ grid-column: 1 / -1; font-size: var(--fs-xs); color: var(--ink-soft); }
+.rv-tip-list .rv-hint{ padding-top: var(--sp-2); border-top: 1px solid var(--line-soft); line-height: 1.5; }
+.rv-transcript-bar{ display: flex; align-items: center; gap: var(--sp-3); justify-content: space-between; margin-top: var(--sp-2); }
+.rv-transcript-bar .btn{ flex: 0 0 auto; min-height: 44px; }
+.rv-spin--dark{ border-color: rgba(43, 43, 43, .25); border-top-color: var(--ink); }
