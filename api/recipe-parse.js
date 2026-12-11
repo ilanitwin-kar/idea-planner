@@ -14,7 +14,9 @@ function dataUrlPart(s) {
 
 /**
  * POST /api/recipe-parse
- * { mode: "text", text } | { mode: "url", url } | { mode: "photo", images: [dataUrl] } | { mode: "voice", text? , audio?: dataUrl }
+ * { mode: "text", text } | { mode: "url", url } | { mode: "photo", images: [dataUrl] }
+ * | { mode: "voice", text? (already-punctuated transcript), audio?: dataUrl }
+ * | { mode: "transcribe", audio: dataUrl }  → { transcript (raw), text (spoken punctuation applied) } only, no parsing
  * → { recipe, text?, transcript?, model } or { error (Hebrew), fallbackText? }
  */
 export default async function handler(req, res) {
@@ -49,17 +51,22 @@ export default async function handler(req, res) {
         res.status(400).json({ error: "לא התקבלה תמונה." });
         return;
       }
-    } else if (mode === "voice" && !text && body.audio) {
+    } else if ((mode === "voice" && !text && body.audio) || mode === "transcribe") {
       const audio = dataUrlPart(body.audio);
       if (!audio) {
         res.status(400).json({ error: "ההקלטה לא התקבלה." });
         return;
       }
-      transcript = await transcribeAudio(audio);
-      text = String(transcript ?? "").trim();
+      const heard = await transcribeAudio(audio);
+      transcript = heard.raw;
+      text = heard.text.trim();
       fallbackText = text;
       if (!text) {
         res.status(422).json({ error: "לא שמעתי מילים בהקלטה. נסי שוב קרוב יותר לטלפון." });
+        return;
+      }
+      if (mode === "transcribe") {
+        res.status(200).json({ transcript, text });
         return;
       }
     }
@@ -68,8 +75,8 @@ export default async function handler(req, res) {
       res.status(400).json({ error: "אין טקסט לפענח." });
       return;
     }
-    const { recipe, model } = await parseRecipe({ text, images });
-    res.status(200).json({ recipe, model, transcript, text: fallbackText });
+    const { recipe, model } = await parseRecipe({ text, images, dictation: mode === "voice" });
+    res.status(200).json({ recipe, model, transcript, text: mode === "voice" ? text : fallbackText });
   } catch (err) {
     console.error("recipe-parse failed", err?.name, err?.statusCode, err?.message);
     const e = hebrewError(err);

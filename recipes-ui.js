@@ -4,6 +4,7 @@ import {
   PAN_SHAPES, TIMER_KINDS, UNITS, panLabel, scaleFactor, ingredientAmountText, ingredientText, gramsText,
   fmtNum, loadProgress, saveProgress, detectTimer,
 } from "./recipe-model.js";
+import { applyDictationCommands, joinDictation, DICTATION_COMMANDS } from "./lib/dictation.js";
 
 let ctx = null;
 let layer = null;
@@ -268,6 +269,20 @@ let recognition = null;
 let recorder = null;
 let recChunks = [];
 
+/** compact "what can I say" tip for the dictation screen */
+function dictationTip(s) {
+  const quick = ["נקודה", "פסיק", "נקודתיים", "ירידת שורה", "כותרת מצרכים"];
+  const rows = DICTATION_COMMANDS.map((c) => `<div class="rv-tip-row"><span class="rv-tip-say">${c.say.map(esc).join(" · ")}</span><span class="rv-tip-gives" dir="ltr">\u200E${esc(c.gives)}\u200E</span>${c.note ? `<span class="rv-tip-note">${esc(c.note)}</span>` : ""}</div>`).join("");
+  return `<div class="rv-tip">
+      <button type="button" class="rv-tip-head" data-act="tip" aria-expanded="${s.tipOpen ? "true" : "false"}">
+        <span class="rv-tip-title">אפשר להגיד:</span>
+        <span class="rv-tip-quick">${quick.map((q) => `<span class="rv-chip">${esc(q)}</span>`).join("")}</span>
+        <span class="rv-tip-more">${s.tipOpen ? "פחות" : "הכול"}</span>
+      </button>
+      ${s.tipOpen ? `<div class="rv-tip-list">${rows}<div class="rv-hint">אחרי כותרת של שם המתכון אמרי ״ירידת שורה״. כותרות כמו מצרכים, אופן הכנה ו״לבצק״ נסגרות לבד. גם בלי פקודות אזהה לבד שם, מצרכים והוראות.</div></div>` : ""}
+    </div>`;
+}
+
 function paintInput() {
   const s = screen;
   const titles = { text: "הדבקת טקסט", url: "קישור למתכון", photo: "צילום מתכון", voice: "הכתבה בקול" };
@@ -286,16 +301,18 @@ function paintInput() {
   } else if (s.kind === "voice") {
     const live = !!SR && !s.forceRecord;
     const on = s.listening;
+    const state = s.transcribing ? "מתמללת…" : on ? (live ? "מקשיבה… אפשר לדבר" : `מקליטה… ${fmtClock((Date.now() - (s.recStart || Date.now())))}`) : s.text.trim() ? "אפשר להמשיך להכתיב או לתקן בתיבה" : s.audio ? "ההקלטה מוכנה" : "לחצי ותתחילי לספר את המתכון";
     body = `<div class="rv-voice">
-        <button type="button" class="rv-mic ${on ? "is-on" : ""}" data-act="${live ? "listen" : "record"}" aria-label="${on ? "עצירה" : "התחלה"}">${ICON.mic}</button>
-        <div class="rv-voice-state">${on ? (live ? "מקשיבה… אפשר לדבר" : `מקליטה… ${fmtClock((Date.now() - (s.recStart || Date.now())))}`) : s.audio ? "ההקלטה מוכנה" : "לחצי ותתחילי לספר את המתכון"}</div>
-        ${live ? "" : '<div class="rv-hint">הדפדפן הזה לא תומך בזיהוי דיבור חי — אקליט ואתמלל בשרת.</div>'}
+        <button type="button" class="rv-mic ${on ? "is-on" : ""}" data-act="${live ? "listen" : "record"}" ${s.transcribing ? "disabled" : ""} aria-label="${on ? "עצירה" : "התחלה"}">${ICON.mic}</button>
+        <div class="rv-voice-state">${state}</div>
+        ${SR ? `<button type="button" class="link-btn rv-voice-mode" data-act="voice-mode">${live ? "מעדיפה להקליט ולתמלל בשרת" : "חזרה לזיהוי דיבור חי"}</button>` : '<div class="rv-hint">הדפדפן הזה לא תומך בזיהוי דיבור חי — אקליט ואתמלל בשרת.</div>'}
       </div>
-      ${live ? `<div class="section-label">התמלול (אפשר לתקן)</div>
-      <textarea class="textarea rv-big-text" data-in="text" rows="8" placeholder="המילים יופיעו כאן תוך כדי דיבור">${esc(s.text)}</textarea>
-      <div class="rv-interim" data-interim>${esc(s.interim || "")}</div>` : ""}`;
+      ${dictationTip(s)}
+      <div class="section-label">התמלול (אפשר לתקן)</div>
+      <textarea class="textarea rv-big-text rv-transcript" data-in="text" rows="8" placeholder="${live ? "המילים יופיעו כאן תוך כדי דיבור" : "אחרי ההקלטה התמלול יופיע כאן"}">${esc(s.text)}</textarea>
+      ${live ? `<div class="rv-interim" data-interim>${esc(s.interim || "")}</div>` : ""}`;
   }
-  const canGo = s.kind === "text" ? s.text.trim() : s.kind === "url" ? s.url.trim() : s.kind === "photo" ? s.images.length : s.kind === "voice" ? s.text.trim() || s.audio : false;
+  const canGo = s.kind === "text" ? s.text.trim() : s.kind === "url" ? s.url.trim() : s.kind === "photo" ? s.images.length : s.kind === "voice" ? (s.text.trim() || s.audio) && !s.transcribing && !(s.listening && (!SR || s.forceRecord)) : false;
   return `<header class="rv-bar">
       <button type="button" class="rv-back" data-act="close">${ICON.close}<span>ביטול</span></button>
       <div class="rv-bar-title">${titles[s.kind]}</div><span class="rv-bar-spacer"></span>
@@ -333,18 +350,21 @@ function startListening() {
     recognition.lang = "he-IL";
     recognition.continuous = true;
     recognition.interimResults = true;
-    let base = s.text ? `${s.text.trim()} ` : "";
+    // what was already in the box stays as-is; the newly heard words are re-processed as a whole each time,
+    // so a command split across two recognition results ("סימן" | "שאלה") still works.
+    s.live = { base: s.text, raw: "" };
     recognition.onresult = (ev) => {
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];
-        if (r.isFinal) base += `${r[0].transcript.trim()}\n`;
+        if (r.isFinal) s.live.raw = `${s.live.raw} ${r[0].transcript.trim()}`.trim();
         else interim += r[0].transcript;
       }
+      const base = joinDictation(s.live.base, applyDictationCommands(s.live.raw));
       s.text = base;
       s.interim = interim;
       const ta = layer.querySelector('[data-in="text"]');
-      if (ta && document.activeElement !== ta) ta.value = base;
+      if (ta && document.activeElement !== ta) { ta.value = base; ta.scrollTop = ta.scrollHeight; }
       const im = layer.querySelector("[data-interim]");
       if (im) im.textContent = interim;
       layer.querySelector('[data-act="parse"]')?.toggleAttribute("disabled", !base.trim());
@@ -401,6 +421,7 @@ async function toggleRecord() {
       const blob = new Blob(recChunks, { type: recorder.mimeType || "audio/webm" });
       s.audio = await blobToDataUrl(blob);
       if (screen === s) paint();
+      await transcribeNow(s);
     };
     recorder.start(1000);
     s.listening = true;
@@ -414,9 +435,28 @@ async function toggleRecord() {
   }
 }
 
+/** record mode: send the audio for transcription only, so the text can be read and fixed before parsing */
+async function transcribeNow(s) {
+  if (!s.audio) return;
+  s.transcribing = true;
+  s.error = "";
+  if (screen === s) paint();
+  try {
+    const r = await fetch("/api/recipe-parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "transcribe", audio: s.audio }) });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data?.text) throw Object.assign(new Error("transcribe"), { data });
+    s.text = joinDictation(s.text, data.text);
+    s.audio = "";
+  } catch (err) {
+    s.error = (err.data?.error || (navigator.onLine ? "לא הצלחתי לתמלל." : "אין חיבור לאינטרנט.")) + " ההקלטה נשמרה — אפשר ללחוץ על פענוח לנסות שוב.";
+  }
+  s.transcribing = false;
+  if (screen === s) paint();
+}
+
 async function runParse() {
   const s = screen;
-  if (s.listening) s.kind === "voice" && (SR && !s.forceRecord ? stopListening() : recorder?.stop());
+  if (s.listening && s.kind === "voice" && SR && !s.forceRecord) stopListening();
   const payload = { mode: s.kind };
   if (s.kind === "text") payload.text = s.text;
   if (s.kind === "url") payload.url = s.url.trim();
@@ -431,7 +471,7 @@ async function runParse() {
     data = await r.json().catch(() => null);
     if (!r.ok || !data?.recipe) throw Object.assign(new Error("parse"), { data, status: r.status });
     const out = fromAiRecipe(data.recipe, s.kind, s.kind === "url" ? payload.url : "");
-    openReview({ ...out, banner: "" });
+    openReview({ ...out, banner: "", transcript: s.kind === "voice" ? data.text || s.text : undefined });
   } catch (err) {
     const d = err.data || data;
     const fallback = d?.fallbackText || (s.kind === "text" || s.kind === "voice" ? s.text : "");
@@ -440,7 +480,7 @@ async function runParse() {
     if (fallback && fallback.trim()) {
       const out = parseRecipeTextLocal(fallback, s.kind);
       if (s.kind === "url") out.v2.source.url = payload.url;
-      openReview({ ...out, banner: `${d?.error || "הפענוח החכם לא זמין כרגע."} פענחתי בלי AI — כדאי לעבור על הפרטים.` });
+      openReview({ ...out, banner: `${d?.error || "הפענוח החכם לא זמין כרגע."} פענחתי בלי AI — כדאי לעבור על הפרטים.`, transcript: s.kind === "voice" ? fallback : undefined });
       return;
     }
     s.error = d?.error || (navigator.onLine ? "לא הצלחתי לפענח. נסי שוב בעוד רגע." : "אין חיבור לאינטרנט.");
@@ -463,6 +503,7 @@ function syncReview() {
   const q = (sel) => layer.querySelector(sel);
   draft.title = q('[data-rf="title"]')?.value ?? draft.title;
   draft.notes = q('[data-rf="notes"]')?.value ?? draft.notes;
+  draft.transcript = q('[data-rf="transcript"]')?.value ?? draft.transcript;
   const v = draft.v2;
   const n = (x) => { const t = Number(String(x ?? "").replace(",", ".")); return Number.isFinite(t) && t > 0 ? t : null; };
   if (q('[data-rf="servings"]')) v.servings = n(q('[data-rf="servings"]').value);
@@ -499,7 +540,7 @@ function paintReview() {
       <div class="rv-bar-title">${d.id ? "עריכת מתכון" : "בדיקה לפני שמירה"}</div><span class="rv-bar-spacer"></span>
     </header>
     <div class="rv-body rv-review">
-      ${d.banner ? `<div class="rv-banner">${esc(d.banner)}</div>` : v.source.kind !== "manual" && !d.id ? `<div class="rv-banner rv-banner--ok">פוענח ${srcLabel}. עברי על הפרטים ותקני מה שצריך.</div>` : ""}
+      ${d.banner ? `<div class="rv-banner">${esc(d.banner)}</div>` : v.source.kind !== "manual" && !d.id ? `<div class="rv-banner rv-banner--ok">פוענח ${srcLabel}. עברי על הפרטים ותקני מה שצריך.${typeof d.transcript === "string" ? " התמלול המלא בתחתית." : ""}</div>` : ""}
       <div class="group-list rv-form">
         <label class="rv-field"><span>שם</span><input class="input" data-rf="title" maxlength="120" value="${esc(d.title)}" placeholder="למשל: עוגת שמרים"></label>
         <div class="rv-field"><span>סוג</span><div class="segmented rv-seg rv-seg--sm">
@@ -552,6 +593,10 @@ function paintReview() {
 
       <div class="section-label rv-sec">הערות</div>
       <textarea class="textarea" data-rf="notes" rows="3" placeholder="טיפים, מקור, מה לשנות בפעם הבאה">${esc(d.notes)}</textarea>
+      ${typeof d.transcript === "string" ? `<div class="section-label rv-sec">התמלול</div>
+      <textarea class="textarea rv-transcript" data-rf="transcript" rows="7" placeholder="התמלול של ההכתבה">${esc(d.transcript)}</textarea>
+      <div class="rv-transcript-bar"><span class="rv-hint">תקני מילים או סימנים ולחצי כדי לפענח מחדש מהתמלול. הפרטים שלמעלה יוחלפו.</span>
+        <button type="button" class="btn btn--secondary btn--sm" data-act="reparse" ${d.reparsing || !d.transcript.trim() ? "disabled" : ""}>${d.reparsing ? '<span class="rv-spin rv-spin--dark"></span> מפענחת…' : "פענוח מחדש"}</button></div>` : ""}
       ${v.source.url ? `<div class="rv-hint rv-src">מקור: <a href="${esc(v.source.url)}" target="_blank" rel="noopener" dir="ltr">${esc(v.source.url.replace(/^https?:\/\//, "").slice(0, 60))}</a></div>` : ""}
     </div>
     <div class="rv-cta"><button type="button" class="btn rv-cta-main" data-act="review-save">שמירת מתכון</button></div>`;
@@ -858,6 +903,11 @@ function onLayerClick(e) {
     case "cook": startCook(s.id, false); return;
     case "cook-restart": startCook(s.id, true); return;
     case "parse": void runParse(); return;
+    case "tip": s.tipOpen = !s.tipOpen; syncInputText(); paint(); return;
+    case "voice-mode":
+      if (s.listening) { if (SR && !s.forceRecord) stopListening(); else recorder?.stop(); }
+      s.forceRecord = !s.forceRecord; s.error = ""; syncInputText(); paint(); return;
+    case "reparse": void reparseFromTranscript(); return;
     case "photo-del": s.images.splice(Number(b.dataset.i), 1); paint(); return;
     case "listen": if (s.listening) stopListening(); else startListening(); return;
     case "record": void toggleRecord(); return;
@@ -933,11 +983,41 @@ function onLayerClick(e) {
     }
   }
 }
+/** keep what was typed in the transcript box across a repaint */
+function syncInputText() {
+  const ta = layer.querySelector('[data-in="text"]');
+  if (ta && screen?.name === "input") screen.text = ta.value;
+}
+async function reparseFromTranscript() {
+  syncReview();
+  const d = draft;
+  if (!d?.transcript?.trim() || d.reparsing) return;
+  if (!confirm("הפענוח החדש יחליף את הפרטים בטופס. להמשיך?")) return;
+  d.reparsing = true;
+  paint();
+  try {
+    const r = await fetch("/api/recipe-parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ mode: "voice", text: d.transcript }) });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data?.recipe) throw Object.assign(new Error("parse"), { data });
+    const out = fromAiRecipe(data.recipe, "voice", "");
+    if (draft !== d) return;
+    openReview({ ...out, id: d.id, banner: "", transcript: d.transcript });
+  } catch (err) {
+    if (draft !== d) return;
+    d.reparsing = false;
+    ctx.toast(err.data?.error || (navigator.onLine ? "לא הצלחתי לפענח מחדש." : "אין חיבור לאינטרנט."));
+    paint();
+  }
+}
+
 function onLayerInput(e) {
   const el = e.target;
   if (!screen) return;
   if (screen.name === "input" && el.dataset.in) {
-    if (el.dataset.in === "text") screen.text = el.value;
+    if (el.dataset.in === "text") {
+      screen.text = el.value;
+      if (screen.live) screen.live = { base: el.value, raw: "" }; // she edited while listening: continue after her version
+    }
     if (el.dataset.in === "url") screen.url = el.value;
     const btn = layer.querySelector('[data-act="parse"]');
     const ok = screen.kind === "url" ? screen.url.trim() : screen.text.trim() || screen.audio;
