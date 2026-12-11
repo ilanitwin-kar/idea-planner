@@ -78,8 +78,8 @@ export default async function handler(req, res) {
     const { recipe, model } = await parseRecipe({ text, images, dictation: mode === "voice" });
     res.status(200).json({ recipe, model, transcript, text: mode === "voice" ? text : fallbackText });
   } catch (err) {
-    console.error("recipe-parse failed", err?.name, err?.statusCode, err?.message);
     const e = hebrewError(err);
-    res.status(e.status).json({ error: e.error, fallbackText, transcript });
+    console.error("recipe-parse failed", `mode=${mode}`, err?.name, err?.statusCode, err?.message, `→ ${e.code}`);
+    res.status(e.status).json({ error: e.error, code: e.code, fallbackText, transcript });
   }
 }
