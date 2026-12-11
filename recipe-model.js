@@ -1,0 +1,439 @@
+/**
+ * Structured recipe model (v2), stored on each recipe as `rec.v2`.
+ * Old recipes are converted on read (recipeV2) — nothing is deleted; legacy text
+ * fields are kept and re-written from v2 on save so older screens keep working.
+ */
+
+export const RECIPE_PROGRESS_KEY = "idea-planner:recipe-progress:v1";
+
+export const TIMER_KINDS = [
+  { id: "proofing", label: "התפחה" },
+  { id: "chilling", label: "קירור" },
+  { id: "baking", label: "אפייה" },
+  { id: "cooking", label: "בישול" },
+  { id: "other", label: "טיימר" },
+];
+export const PAN_SHAPES = [
+  { id: "round", label: "עגולה" },
+  { id: "rect", label: "מלבנית" },
+  { id: "square", label: "מרובעת" },
+];
+export const SOURCE_KINDS = ["url", "photo", "voice", "text", "manual"];
+export const UNITS = ["גרם", "ק״ג", "מ״ל", "ליטר", "כוס", "כף", "כפית", "יח׳", "ביצים", "קורט", "שקית", "חבילה", "שן", "צרור"];
+
+const uid = (p) => `${p}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const num = (v) => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(String(v).replace(",", "."));
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+const str = (v, max = 400) => String(v ?? "").trim().slice(0, max);
+
+/* ---------------- amount parsing ---------------- */
+
+const FRACTIONS = { "½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125 };
+const WORD_NUMS = { "חצי": 0.5, "רבע": 0.25, "שליש": 1 / 3, "אחת": 1, "אחד": 1, "שתי": 2, "שני": 2, "שתיים": 2, "שניים": 2, "שלוש": 3, "שלושה": 3, "ארבע": 4, "ארבעה": 4, "חמש": 5, "חמישה": 5, "שש": 6, "שישה": 6 };
+const UNIT_ALIASES = [
+  [/^(גרם|גר׳|גר'|גר|ג׳|ג'|g|gr)$/i, "גרם"],
+  [/^(ק״ג|ק"ג|קג|קילו|kg)$/i, "ק״ג"],
+  [/^(מ״ל|מ"ל|מל|ml)$/i, "מ״ל"],
+  [/^(ליטר|ל׳|l)$/i, "ליטר"],
+  [/^(כוס|כוסות)$/, "כוס"],
+  [/^(כף|כפות)$/, "כף"],
+  [/^(כפית|כפיות)$/, "כפית"],
+  [/^(יחידה|יחידות|יח׳|יח')$/, "יח׳"],
+  [/^(ביצה|ביצים)$/, "ביצים"],
+  [/^(קורט)$/, "קורט"],
+  [/^(שקית|שקיות)$/, "שקית"],
+  [/^(חבילה|חבילות)$/, "חבילה"],
+  [/^(שן|שיני)$/, "שן"],
+  [/^(צרור)$/, "צרור"],
+];
+export function normUnit(u) {
+  const t = str(u, 30);
+  if (!t) return "";
+  for (const [re, v] of UNIT_ALIASES) if (re.test(t)) return v;
+  return t;
+}
+
+/** "200 גרם קמח" / "1½ כוסות סוכר" / "מלח לפי הטעם" → ingredient */
+export function parseIngredientLine(line, group = "") {
+  let t = str(line, 300).replace(/^[-•*·\u2022\s]+/, "");
+  const ing = { id: uid("i"), name: t, amount: null, unit: "", toTaste: false, group };
+  if (!t) return null;
+  if (/לפי\s*(ה)?טעם/.test(t)) {
+    ing.toTaste = true;
+    t = t.replace(/\(?\s*לפי\s*(ה)?טעם\s*\)?/, "").trim();
+  }
+  let m = t.match(/^(\d+(?:[.,]\d+)?)?\s*([½¼¾⅓⅔⅛])?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*/);
+  let amount = null;
+  if (m && (m[1] || m[2])) {
+    amount = (m[1] ? Number(m[1].replace(",", ".")) : 0) + (m[2] ? FRACTIONS[m[2]] : 0);
+    t = t.slice(m[0].length);
+  } else {
+    m = t.match(/^(\d+)\s*\/\s*(\d+)\s*/);
+    if (m) { amount = Number(m[1]) / Number(m[2]); t = t.slice(m[0].length); }
+    else {
+      const w = t.split(/\s+/)[0];
+      if (WORD_NUMS[w] != null) { amount = WORD_NUMS[w]; t = t.slice(w.length).trim(); }
+    }
+  }
+  if (amount != null) {
+    const parts = t.split(/\s+/);
+    const u = normUnit(parts[0]);
+    if (UNITS.includes(u)) { ing.unit = u; parts.shift(); }
+    t = parts.join(" ").replace(/^(של)\s+/, "").trim();
+    if (ing.unit === "ביצים" && !t) t = "ביצים";
+  }
+  ing.amount = amount;
+  ing.name = t || ing.name;
+  return ing;
+}
+
+/* ---------------- timers / temps in text ---------------- */
+
+export function guessTimerKind(text, type) {
+  const t = String(text ?? "");
+  if (/תפיח|תופח|להתפיח|התפחה|לתפוח/.test(t)) return "proofing";
+  if (/מקרר|לקרר|קירור|צינון|להצטנן|מקפיא/.test(t)) return "chilling";
+  if (/תנור|אופים|לאפות|אפייה|להזהיב בתנור/.test(t)) return "baking";
+  if (/מבשלים|לבשל|מטגנים|לטגן|רותח|מאדים|צולים במחבת/.test(t)) return "cooking";
+  return type === "cook" ? "cooking" : "other";
+}
+export function detectTimer(text, type) {
+  const t = String(text ?? "");
+  let m = t.match(/(\d+(?:[.,]\d+)?)\s*(?:-\s*(\d+)\s*)?(דקות|דק׳|דק'|דקה)/);
+  let minutes = null;
+  if (m) minutes = Number(m[2] || m[1].replace(",", "."));
+  else if ((m = t.match(/(\d+(?:[.,]\d+)?|חצי|שעה וחצי)\s*(שעות|שעה)/))) {
+    minutes = m[1] === "חצי" ? 30 : Number(String(m[1]).replace(",", ".")) * 60;
+  } else if (/שעה וחצי/.test(t)) minutes = 90;
+  else if (/חצי שעה/.test(t)) minutes = 30;
+  else if (/\bשעה\b|כשעה/.test(t)) minutes = 60;
+  if (!minutes) return null;
+  return { minutes, kind: guessTimerKind(t, type) };
+}
+export function detectTemp(text) {
+  const m = String(text ?? "").match(/(\d{3})\s*(?:°|מעלות)/);
+  return m ? Number(m[1]) : null;
+}
+
+/* ---------------- sanitize ---------------- */
+
+export function sanitizeIngredient(x) {
+  if (!x || typeof x !== "object") return null;
+  const name = str(x.name, 160);
+  if (!name) return null;
+  return {
+    id: str(x.id, 40) || uid("i"),
+    name,
+    amount: num(x.amount),
+    unit: normUnit(x.unit),
+    toTaste: !!x.toTaste,
+    group: str(x.group, 60),
+  };
+}
+export function sanitizeStep(x, ingIds) {
+  if (!x || typeof x !== "object") return null;
+  const text = str(x.text, 2000);
+  if (!text) return null;
+  const refs = (Array.isArray(x.refs) ? x.refs : [])
+    .map((r) => ({ ing: str(r?.ing, 40), amount: num(r?.amount) }))
+    .filter((r) => r.ing && (!ingIds || ingIds.has(r.ing)));
+  let timer = null;
+  const mins = num(x.timer?.minutes);
+  if (mins) timer = { minutes: Math.min(mins, 72 * 60), kind: TIMER_KINDS.some((k) => k.id === x.timer?.kind) ? x.timer.kind : "other" };
+  return { id: str(x.id, 40) || uid("s"), text, refs, timer, temp: num(x.temp) };
+}
+export function sanitizeV2(v) {
+  const o = v && typeof v === "object" ? v : {};
+  const ingredients = (Array.isArray(o.ingredients) ? o.ingredients : []).map(sanitizeIngredient).filter(Boolean);
+  const ids = new Set(ingredients.map((i) => i.id));
+  const steps = (Array.isArray(o.steps) ? o.steps : []).map((s) => sanitizeStep(s, ids)).filter(Boolean);
+  const shape = PAN_SHAPES.some((p) => p.id === o.pan?.shape) ? o.pan.shape : "";
+  return {
+    version: 2,
+    type: o.type === "cook" ? "cook" : "bake",
+    servings: num(o.servings),
+    pan: shape ? { shape, diameter: num(o.pan.diameter), width: num(o.pan.width), length: num(o.pan.length) } : null,
+    ingredients,
+    steps,
+    ovenTemp: num(o.ovenTemp),
+    source: { kind: SOURCE_KINDS.includes(o.source?.kind) ? o.source.kind : "manual", url: str(o.source?.url, 600) },
+    createdAt: str(o.createdAt, 40) || new Date().toISOString(),
+  };
+}
+
+/** Link ingredient refs by name when a step has none. */
+export function autoLinkRefs(v2) {
+  for (const s of v2.steps) {
+    if (s.refs.length) continue;
+    for (const ing of v2.ingredients) {
+      const key = ing.name.split(/\s+/).find((w) => w.length >= 3) || ing.name;
+      if (key && s.text.includes(key) && !s.refs.some((r) => r.ing === ing.id)) s.refs.push({ ing: ing.id, amount: null });
+    }
+  }
+  return v2;
+}
+
+/* ---------------- legacy → v2 on read ---------------- */
+
+function legacyPan(rec) {
+  const size = String(rec.panSize ?? "");
+  const rect = size.match(/(\d+(?:\.\d+)?)\s*[x×X*]\s*(\d+(?:\.\d+)?)/);
+  if (rect) return { shape: rec.panShape === "square" ? "square" : "rect", diameter: null, width: Number(rect[1]), length: Number(rect[2]) };
+  const d = size.match(/(\d+(?:\.\d+)?)/);
+  if (d) {
+    const n = Number(d[1]);
+    if (rec.panShape === "square") return { shape: "square", diameter: null, width: n, length: n };
+    return { shape: "round", diameter: n, width: null, length: null };
+  }
+  return null;
+}
+
+export function recipeV2(rec) {
+  if (!rec) return null;
+  if (rec.v2 && typeof rec.v2 === "object") return sanitizeV2(rec.v2);
+  const type = rec.cookKind === "cook" ? "cook" : "bake";
+  const ingredients = [];
+  const addLines = (text, group) => {
+    let g = group;
+    for (const line of String(text ?? "").split(/\r?\n/)) {
+      const l = line.trim();
+      if (!l) continue;
+      if (/[:：]$/.test(l) && l.length < 40) { g = l.replace(/[:：]$/, "").trim(); if (/^מצרכים$/.test(g)) g = group; continue; }
+      const ing = parseIngredientLine(l, g);
+      if (ing) ingredients.push(ing);
+    }
+  };
+  const mixes = (rec.mixGroups ?? []).filter((m) => String(m.items ?? "").trim());
+  if (mixes.length) mixes.forEach((m) => addLines(m.items, ""));
+  for (const b of rec.bowls ?? []) if (String(b.items ?? "").trim()) addLines(b.items, b.label || "");
+  if (!ingredients.length) addLines(rec.ingredients, "");
+  if (String(rec.extras ?? "").trim()) addLines(rec.extras, "תוספות");
+  const steps = String(rec.steps ?? "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !/^(אופן\s*(ה)?הכנה|הכנה)[:：]?$/.test(s))
+    .map((s) => s.replace(/^\d+\s*[.)\-]\s*/, ""))
+    .filter(Boolean)
+    .map((text) => ({ id: uid("s"), text, refs: [], timer: detectTimer(text, type), temp: detectTemp(text) }));
+  const temp = num(rec.bakeTemp) || num(String(rec.bakeTempCustom ?? "").match(/\d{3}/)?.[0]);
+  const v2 = sanitizeV2({
+    type,
+    servings: num(rec.servings),
+    pan: type === "bake" ? legacyPan(rec) : null,
+    ingredients,
+    steps,
+    ovenTemp: temp,
+    source: { kind: "manual" },
+    createdAt: rec.createdAt || "",
+  });
+  // deterministic ids for derived (not yet saved) recipes, so progress/timers can refer to them
+  v2.ingredients.forEach((i, n) => { i.id = `li${n}`; });
+  v2.steps.forEach((st, n) => { st.id = `ls${n}`; });
+  return autoLinkRefs(v2);
+}
+
+/** Write legacy text fields from v2 so older screens (kitchen view, copy, search) stay correct. */
+export function legacyFieldsFromV2(v2, title, notes) {
+  const lines = [];
+  let g = null;
+  for (const ing of v2.ingredients) {
+    if (ing.group !== g) { g = ing.group; if (g) lines.push(`${g}:`); }
+    lines.push(ingredientText(ing, 1));
+  }
+  const p = v2.pan;
+  return {
+    title,
+    notes,
+    cookKind: v2.type,
+    bakeTemp: v2.ovenTemp ? String(Math.round(v2.ovenTemp)) : "",
+    panShape: p ? (p.shape === "round" ? "round" : p.shape) : "",
+    panSize: p ? (p.shape === "round" ? (p.diameter ? String(p.diameter) : "") : p.width && p.length ? `${p.width}×${p.length}` : "") : "",
+    mixGroups: [{ items: lines.join("\n"), tool: "", toolCustom: "" }],
+    steps: v2.steps.map((s) => s.text).join("\n"),
+    servings: v2.servings || undefined,
+    createdAt: v2.createdAt,
+    source: v2.source,
+    v2,
+  };
+}
+
+/* ---------------- scaling ---------------- */
+
+export function panArea(p) {
+  if (!p) return null;
+  if (p.shape === "round") return p.diameter ? Math.PI * (p.diameter / 2) ** 2 : null;
+  const w = p.width, l = p.shape === "square" ? p.length || p.width : p.length;
+  return w && l ? w * l : null;
+}
+export function panLabel(p) {
+  if (!p) return "";
+  if (p.shape === "round") return p.diameter ? `עגולה ${fmtNum(p.diameter)} ס״מ` : "תבנית עגולה";
+  const l = p.shape === "square" ? p.length || p.width : p.length;
+  return p.width && l ? `${p.shape === "square" ? "מרובעת" : "מלבנית"} ${fmtNum(p.width)}×${fmtNum(l)}` : "תבנית";
+}
+export function scaleFactor(v2, target) {
+  if (!target) return 1;
+  if (v2.type === "bake" && target.pan) {
+    const a = panArea(v2.pan), b = panArea(target.pan);
+    return a && b ? b / a : 1;
+  }
+  if (target.servings && v2.servings) return target.servings / v2.servings;
+  return target.factor || 1;
+}
+
+/* ---------------- formatting ---------------- */
+
+const NICE = [[0.25, "¼"], [1 / 3, "⅓"], [0.5, "½"], [2 / 3, "⅔"], [0.75, "¾"]];
+export function fmtNum(n) {
+  if (n == null) return "";
+  return String(Math.round(n * 100) / 100);
+}
+export function fmtAmount(n, unit) {
+  if (n == null) return "";
+  if (["גרם", "מ״ל"].includes(unit)) {
+    const r = n >= 100 ? Math.round(n / 5) * 5 : n >= 10 ? Math.round(n) : Math.round(n * 10) / 10;
+    return String(r);
+  }
+  const whole = Math.floor(n + 0.02);
+  const frac = n - whole;
+  if (frac < 0.06) return String(whole || fmtNum(n));
+  const near = NICE.find(([v]) => Math.abs(frac - v) < 0.06);
+  if (near) return whole ? `${whole}${near[1]}` : near[1];
+  return fmtNum(Math.round(n * 10) / 10);
+}
+export function ingredientAmountText(ing, factor = 1) {
+  if (ing.amount == null) return ing.toTaste ? "לפי הטעם" : "";
+  const n = ing.amount * factor;
+  const a = fmtAmount(n, ing.unit);
+  const PL = { "כוס": "כוסות", "כף": "כפות", "כפית": "כפיות", "שקית": "שקיות", "חבילה": "חבילות" };
+  let unit = ing.unit === "ביצים" ? (/ביצ/.test(ing.name) ? "" : "ביצים") : ing.unit;
+  if (n > 1.05 && PL[unit]) unit = PL[unit];
+  return [a, unit].filter(Boolean).join(" ");
+}
+export function ingredientText(ing, factor = 1) {
+  const amt = ingredientAmountText(ing, factor);
+  if (ing.amount == null) return ing.toTaste ? `${ing.name} (לפי הטעם)` : ing.name;
+  return `${amt} ${ing.name}${ing.toTaste ? " (לפי הטעם)" : ""}`.trim();
+}
+
+/* ---------------- grams (mise en place) ---------------- */
+
+const DENSITY = [
+  [/קמח|עמילן|קורנפלור/, { cup: 140, tbsp: 9, tsp: 3 }],
+  [/אבקת סוכר/, { cup: 120, tbsp: 8, tsp: 3 }],
+  [/סוכר חום/, { cup: 220, tbsp: 14, tsp: 5 }],
+  [/סוכר/, { cup: 200, tbsp: 12.5, tsp: 4 }],
+  [/קקאו/, { cup: 100, tbsp: 7, tsp: 2.5 }],
+  [/שמן/, { cup: 220, tbsp: 14, tsp: 4.5 }],
+  [/חמאה|מרגרינה/, { cup: 225, tbsp: 14, tsp: 5 }],
+  [/דבש|סילאן|מייפל/, { cup: 340, tbsp: 21, tsp: 7 }],
+  [/שיבולת|קוואקר/, { cup: 90, tbsp: 6, tsp: 2 }],
+  [/אגוז|שקד/, { cup: 120, tbsp: 8, tsp: 3 }],
+  [/מלח/, { cup: 290, tbsp: 18, tsp: 6 }],
+  [/אבקת אפייה|סודה/, { cup: 230, tbsp: 14, tsp: 4.5 }],
+  [/שמרים/, { cup: 150, tbsp: 9, tsp: 3 }],
+  [/שוקולד צ׳יפס|שוקולד/, { cup: 170, tbsp: 11, tsp: 4 }],
+  [/מים|חלב|מיץ|שמנת|יוגורט|רוטב/, { cup: 240, tbsp: 15, tsp: 5 }],
+];
+/** Returns grams (number) or null when we can't convert sensibly. */
+export function toGrams(ing, factor = 1) {
+  if (ing.amount == null) return null;
+  const a = ing.amount * factor;
+  switch (ing.unit) {
+    case "גרם": return a;
+    case "ק״ג": return a * 1000;
+    case "מ״ל": return /שמן/.test(ing.name) ? a * 0.92 : a;
+    case "ליטר": return a * 1000;
+    case "ביצים": return a * 50;
+  }
+  if (!ing.unit && /ביצ/.test(ing.name)) return a * 50;
+  const d = (DENSITY.find(([re]) => re.test(ing.name)) ?? [null, { cup: 240, tbsp: 15, tsp: 5 }])[1];
+  if (ing.unit === "כוס") return a * d.cup;
+  if (ing.unit === "כף") return a * d.tbsp;
+  if (ing.unit === "כפית") return a * d.tsp;
+  return null;
+}
+export function gramsText(ing, factor = 1) {
+  const g = toGrams(ing, factor);
+  if (g == null) return ingredientAmountText(ing, factor);
+  const exact = ing.unit === "גרם" || ing.unit === "ק״ג";
+  const r = g >= 100 ? Math.round(g / 5) * 5 : g >= 10 ? Math.round(g) : Math.round(g * 2) / 2;
+  return `${exact ? "" : "כ־"}${r} גרם`;
+}
+
+/* ---------------- progress ---------------- */
+
+export function loadProgress() {
+  try {
+    const p = JSON.parse(localStorage.getItem(RECIPE_PROGRESS_KEY) || "{}");
+    return p && typeof p === "object" ? p : {};
+  } catch {
+    return {};
+  }
+}
+export function saveProgress(all) {
+  try { localStorage.setItem(RECIPE_PROGRESS_KEY, JSON.stringify(all)); } catch { /* full */ }
+}
+
+/* ---------------- local (offline) text parser — fallback when AI is unavailable ---------------- */
+
+export function parseRecipeTextLocal(raw, sourceKind = "text") {
+  const lines = String(raw ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let title = "";
+  const ingLines = [];
+  const stepLines = [];
+  const notes = [];
+  let section = "";
+  let group = "";
+  for (const l of lines) {
+    const bare = l.replace(/[:：]$/, "").trim();
+    if (/^(מצרכים|רכיבים|חומרים)$/.test(bare)) { section = "ing"; group = ""; continue; }
+    if (/^(אופן\s*(ה)?הכנה|הכנה|הוראות( הכנה)?)$/.test(bare)) { section = "steps"; continue; }
+    if (/^(הערות|טיפים|טיפ)$/.test(bare)) { section = "notes"; continue; }
+    if (/^הערות[:：]/.test(l)) { notes.push(l.replace(/^הערות[:：]\s*/, "")); continue; }
+    if (!title && !section) { title = l.replace(/^כמות[:：].*$/, ""); if (title) continue; }
+    if (/^כמות[:：]/.test(l)) continue;
+    if (section === "ing" && /[:：]$/.test(l) && l.length < 40) { group = bare; continue; }
+    if (section === "notes") { notes.push(l); continue; }
+    if (section === "steps") { stepLines.push(l.replace(/^\d+\s*[.)\-]\s*/, "")); continue; }
+    if (section === "ing") { ingLines.push([l, group]); continue; }
+    // no headings: guess by shape
+    if (/^[\d½¼¾⅓]/.test(l) || /לפי (ה)?טעם/.test(l) || (l.length < 40 && !/[.!]$/.test(l))) ingLines.push([l, ""]);
+    else stepLines.push(l.replace(/^\d+\s*[.)\-]\s*/, ""));
+  }
+  const blob = lines.join(" ");
+  const bakeHint = /תנור|אופים|לאפות|תבנית|בצק|עוגה|עוגיות|מאפה|לחם/.test(blob);
+  const type = bakeHint ? "bake" : "cook";
+  const ingredients = ingLines.map(([l, g]) => parseIngredientLine(l, g)).filter(Boolean);
+  const steps = stepLines.map((text) => ({ id: uid("s"), text, refs: [], timer: detectTimer(text, type), temp: detectTemp(text) }));
+  let pan = null;
+  const rect = blob.match(/(\d{2})\s*[x×X*]\s*(\d{2})/);
+  const dia = blob.match(/(?:קוטר|תבנית עגולה|עגולה)\s*(?:של)?\s*(\d{2})/);
+  if (rect) pan = { shape: "rect", width: Number(rect[1]), length: Number(rect[2]) };
+  else if (dia) pan = { shape: "round", diameter: Number(dia[1]) };
+  const servings = num(blob.match(/(\d+)\s*(?:מנות|סועדים)/)?.[1]);
+  const v2 = sanitizeV2({ type, servings, pan: type === "bake" ? pan : null, ingredients, steps, ovenTemp: detectTemp(blob), source: { kind: sourceKind } });
+  return { title: title.slice(0, 120), notes: notes.join("\n"), v2: autoLinkRefs(v2) };
+}
+
+/** AI response (schema in lib/recipe-ai.js) → {title, notes, v2} */
+export function fromAiRecipe(r, sourceKind, url = "") {
+  const ingredients = (r?.ingredients ?? []).map((i) => ({ ...i }));
+  const v2 = sanitizeV2({
+    type: r?.type,
+    servings: r?.servings,
+    pan: r?.type === "bake" ? r?.pan : null,
+    ovenTemp: r?.ovenTemp,
+    ingredients,
+    steps: (r?.steps ?? []).map((s) => ({ ...s, id: "" })),
+    source: { kind: sourceKind, url },
+  });
+  // make ingredient ids globally unique, keep refs pointing to them
+  const map = {};
+  for (const ing of v2.ingredients) { const nid = uid("i"); map[ing.id] = nid; ing.id = nid; }
+  for (const s of v2.steps) s.refs = s.refs.map((x) => ({ ...x, ing: map[x.ing] || x.ing })).filter((x) => v2.ingredients.some((i) => i.id === x.ing));
+  return { title: String(r?.title ?? "").trim().slice(0, 120), notes: String(r?.notes ?? ""), v2: autoLinkRefs(v2) };
+}

@@ -17,11 +17,14 @@
     "vite": "^6.0.0"
   },
   "dependencies": {
+    "@ai-sdk/gateway": "^4.0.166",
     "@zxing/browser": "^0.1.5",
+    "ai": "^7.1.4",
     "firebase": "^12.12.1",
     "html2pdf.js": "^0.14.0",
     "pdfjs-dist": "^5.7.284",
     "tesseract.js": "^7.0.0",
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "zod": "^4.6.7"
   }
 }
