@@ -93,3 +93,11 @@ test("joinDictation keeps structure", () => {
   assert.equal(joinDictation("מצרכים:\n", "קמח"), "מצרכים:\nקמח");
   assert.equal(joinDictation("", " קמח "), "קמח");
 });
+
+import { liveDisplay } from "../lib/dictation.js";
+test("live display shows interim words immediately and applies commands to everything heard", () => {
+  assert.equal(liveDisplay("", "", "שלוש ביצים"), "שלוש ביצים");
+  assert.equal(liveDisplay("", "שלוש ביצים פסיק", "חצי כוס"), "שלוש ביצים, חצי כוס");
+  assert.equal(liveDisplay("מצרכים:", "קמח", ""), "מצרכים: קמח");
+  assert.equal(liveDisplay("הקדמה", "", ""), "הקדמה");
+});
