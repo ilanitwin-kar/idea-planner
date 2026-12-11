@@ -1,3 +1,4 @@
+import { cleanLine, sectionOf, headingOf, looksLikeIngredient, normKey, findWord } from "./lib/recipe-text.js";
 /**
  * Structured recipe model (v2), stored on each recipe as `rec.v2`.
  * Old recipes are converted on read (recipeV2) — nothing is deleted; legacy text
@@ -58,35 +59,48 @@ export function normUnit(u) {
 
 /** "200 גרם קמח" / "1½ כוסות סוכר" / "מלח לפי הטעם" → ingredient */
 export function parseIngredientLine(line, group = "") {
-  let t = str(line, 300).replace(/^[-•*·\u2022\s]+/, "");
-  const ing = { id: uid("i"), name: t, amount: null, unit: "", toTaste: false, group };
+  let t = cleanLine(str(line, 300));
+  const ing = { id: uid("i"), name: t, amount: null, unit: "", toTaste: false, group, note: "" };
   if (!t) return null;
   if (/לפי\s*(ה)?טעם/.test(t)) {
     ing.toTaste = true;
     t = t.replace(/\(?\s*לפי\s*(ה)?טעם\s*\)?/, "").trim();
   }
-  let m = t.match(/^(\d+(?:[.,]\d+)?)?\s*([½¼¾⅓⅔⅛])?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*/);
   let amount = null;
-  if (m && (m[1] || m[2])) {
+  let m;
+  if ((m = t.match(/^([½¼¾⅓⅔⅛])\s+(\d+)(?![\d.,/]|\s*[x×])/))) {
+    // "½ 2 קורט" — a fraction written before the whole part: read as the mixed number 2½
+    amount = Number(m[2]) + FRACTIONS[m[1]];
+    t = t.slice(m[0].length).trim();
+  } else if ((m = t.match(/^(\d+(?:[.,]\d+)?)?\s*([½¼¾⅓⅔⅛])?(?:\s*-\s*\d+(?:[.,]\d+)?)?\s*/)) && (m[1] || m[2])) {
     amount = (m[1] ? Number(m[1].replace(",", ".")) : 0) + (m[2] ? FRACTIONS[m[2]] : 0);
     t = t.slice(m[0].length);
+  } else if ((m = t.match(/^(\d+)\s*\/\s*(\d+)\s*/))) {
+    amount = Number(m[1]) / Number(m[2]);
+    t = t.slice(m[0].length);
   } else {
-    m = t.match(/^(\d+)\s*\/\s*(\d+)\s*/);
-    if (m) { amount = Number(m[1]) / Number(m[2]); t = t.slice(m[0].length); }
-    else {
-      const w = t.split(/\s+/)[0];
-      if (WORD_NUMS[w] != null) { amount = WORD_NUMS[w]; t = t.slice(w.length).trim(); }
-    }
+    const w = t.split(/\s+/)[0];
+    if (WORD_NUMS[w] != null) { amount = WORD_NUMS[w]; t = t.slice(w.length).trim(); }
   }
   if (amount != null) {
     const parts = t.split(/\s+/);
     const u = normUnit(parts[0]);
     if (UNITS.includes(u)) { ing.unit = u; parts.shift(); }
     t = parts.join(" ").replace(/^(של)\s+/, "").trim();
-    if (ing.unit === "ביצים" && !t) t = "ביצים";
+  }
+  // "(או 2 כוסות שמן זית)" / ", כתושות" / "בגודל L" are preparation notes, not part of the name
+  let note = "";
+  const paren = t.match(/\s*\(([^)]*)\)\s*$/);
+  if (paren && t.replace(paren[0], "").trim()) { note = paren[1].trim(); t = t.replace(paren[0], "").trim(); }
+  const comma = t.match(/^([^,،]+?)\s*[,،]\s*(.+)$/);
+  if (comma) { t = comma[1].trim(); note = [comma[2].trim(), note].filter(Boolean).join("; "); }
+  if (ing.unit === "ביצים") {
+    if (t && !/ביצ/.test(t)) { note = [t, note].filter(Boolean).join("; "); }
+    t = "ביצים";
   }
   ing.amount = amount;
   ing.name = t || ing.name;
+  ing.note = note.slice(0, 120);
   return ing;
 }
 
@@ -131,19 +145,21 @@ export function sanitizeIngredient(x) {
     unit: normUnit(x.unit),
     toTaste: !!x.toTaste,
     group: str(x.group, 60),
+    note: str(x.note, 120),
   };
 }
 export function sanitizeStep(x, ingIds) {
   if (!x || typeof x !== "object") return null;
   const text = str(x.text, 2000);
   if (!text) return null;
+  if (x.heading) return { id: str(x.id, 40) || uid("s"), text: text.slice(0, 120), refs: [], timer: null, temp: null, heading: true };
   const refs = (Array.isArray(x.refs) ? x.refs : [])
     .map((r) => ({ ing: str(r?.ing, 40), amount: num(r?.amount) }))
     .filter((r) => r.ing && (!ingIds || ingIds.has(r.ing)));
   let timer = null;
   const mins = num(x.timer?.minutes);
   if (mins) timer = { minutes: Math.min(mins, 72 * 60), kind: TIMER_KINDS.some((k) => k.id === x.timer?.kind) ? x.timer.kind : "other" };
-  return { id: str(x.id, 40) || uid("s"), text, refs, timer, temp: num(x.temp) };
+  return { id: str(x.id, 40) || uid("s"), text, refs, timer, temp: num(x.temp), heading: false };
 }
 export function sanitizeV2(v) {
   const o = v && typeof v === "object" ? v : {};
@@ -167,10 +183,10 @@ export function sanitizeV2(v) {
 /** Link ingredient refs by name when a step has none. */
 export function autoLinkRefs(v2) {
   for (const s of v2.steps) {
-    if (s.refs.length) continue;
+    if (s.heading || s.refs.length) continue;
     for (const ing of v2.ingredients) {
       const key = ing.name.split(/\s+/).find((w) => w.length >= 3) || ing.name;
-      if (key && s.text.includes(key) && !s.refs.some((r) => r.ing === ing.id)) s.refs.push({ ing: ing.id, amount: null });
+      if (key && findWord(s.text, key) && !s.refs.some((r) => r.ing === ing.id)) s.refs.push({ ing: ing.id, amount: null });
     }
   }
   return v2;
@@ -252,7 +268,7 @@ export function legacyFieldsFromV2(v2, title, notes) {
     panShape: p ? (p.shape === "round" ? "round" : p.shape) : "",
     panSize: p ? (p.shape === "round" ? (p.diameter ? String(p.diameter) : "") : p.width && p.length ? `${p.width}×${p.length}` : "") : "",
     mixGroups: [{ items: lines.join("\n"), tool: "", toolCustom: "" }],
-    steps: v2.steps.map((s) => s.text).join("\n"),
+    steps: v2.steps.map((s) => (s.heading ? `${s.text}:` : s.text)).join("\n"),
     servings: v2.servings || undefined,
     createdAt: v2.createdAt,
     source: v2.source,
@@ -317,7 +333,7 @@ export function ingredientAmountText(ing, factor = 1) {
 export function ingredientText(ing, factor = 1) {
   const amt = ingredientAmountText(ing, factor);
   if (ing.amount == null) return ing.toTaste ? `${ing.name} (לפי הטעם)` : ing.name;
-  return `${amt} ${ing.name}${ing.toTaste ? " (לפי הטעם)" : ""}`.trim();
+  return `${amt} ${ing.name}${ing.note ? `, ${ing.note}` : ""}${ing.toTaste ? " (לפי הטעם)" : ""}`.trim();
 }
 
 /* ---------------- grams (mise en place) ---------------- */
@@ -392,34 +408,47 @@ export function saveProgress(all) {
 /* ---------------- local (offline) text parser — fallback when AI is unavailable ---------------- */
 
 export function parseRecipeTextLocal(raw, sourceKind = "text") {
+  // WhatsApp / printed paste: "*" bullets, emoji section markers, headings ending with ":", LaTeX fractions
   const lines = String(raw ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   let title = "";
   const ingLines = [];
-  const stepLines = [];
+  const stepItems = [];
   const notes = [];
   let section = "";
   let group = "";
-  for (const l of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const original = lines[idx];
+    const l = cleanLine(original);
+    if (!l) continue;
     const bare = l.replace(/[:：]$/, "").trim();
-    if (/^(מצרכים|רכיבים|חומרים)$/.test(bare)) { section = "ing"; group = ""; continue; }
-    if (/^(אופן\s*(ה)?הכנה|הכנה|הוראות( הכנה)?)$/.test(bare)) { section = "steps"; continue; }
-    if (/^(הערות|טיפים|טיפ)$/.test(bare)) { section = "notes"; continue; }
+    const sec = sectionOf(original);
+    if (sec) { section = sec; group = ""; continue; }
     if (/^הערות[:：]/.test(l)) { notes.push(l.replace(/^הערות[:：]\s*/, "")); continue; }
     if (!title && !section) { title = l.replace(/^כמות[:：].*$/, ""); if (title) continue; }
     if (/^כמות[:：]/.test(l)) continue;
-    if (section === "ing" && /[:：]$/.test(l) && l.length < 40) { group = bare; continue; }
     if (section === "notes") { notes.push(l); continue; }
-    if (section === "steps") { stepLines.push(l.replace(/^\d+\s*[.)\-]\s*/, "")); continue; }
+    if (section === "steps") {
+      const h = headingOf(original, lines[idx + 1]);
+      if (h) stepItems.push({ heading: true, text: h });
+      else stepItems.push({ text: l.replace(/^\d+\s*[.)\-]\s*/, "") });
+      continue;
+    }
+    // ingredient list (explicit section or the part before the steps)
+    const h = headingOf(original, "");
+    if (h && /[:：]\s*$/.test(l)) { group = h; continue; }
     if (section === "ing") { ingLines.push([l, group]); continue; }
-    // no headings: guess by shape
-    if (/^[\d½¼¾⅓]/.test(l) || /לפי (ה)?טעם/.test(l) || (l.length < 40 && !/[.!]$/.test(l))) ingLines.push([l, ""]);
-    else stepLines.push(l.replace(/^\d+\s*[.)\-]\s*/, ""));
+    // no headings at all: guess by shape
+    if (/^[\d½¼¾⅓⅔⅛]/.test(l) || /לפי (ה)?טעם/.test(l) || (l.length < 40 && !/[.!]$/.test(l))) ingLines.push([l, group]);
+    else { section = "steps"; stepItems.push({ text: l.replace(/^\d+\s*[.)\-]\s*/, "") }); }
+    void bare;
   }
-  const blob = lines.join(" ");
-  const bakeHint = /תנור|אופים|לאפות|תבנית|בצק|עוגה|עוגיות|מאפה|לחם/.test(blob);
+  const blob = lines.map((l) => cleanLine(l)).join(" ");
+  const bakeHint = /תנור|אופים|לאפות|תבנית|בצק|עוגה|עוגיות|מאפה|לחם|לחמניות/.test(blob);
   const type = bakeHint ? "bake" : "cook";
   const ingredients = ingLines.map(([l, g]) => parseIngredientLine(l, g)).filter(Boolean);
-  const steps = stepLines.map((text) => ({ id: uid("s"), text, refs: [], timer: detectTimer(text, type), temp: detectTemp(text) }));
+  const steps = stepItems.map((it) => (it.heading
+    ? { id: uid("s"), text: it.text, refs: [], timer: null, temp: null, heading: true }
+    : { id: uid("s"), text: it.text, refs: [], timer: detectTimer(it.text, type), temp: detectTemp(it.text) }));
   let pan = null;
   const rect = blob.match(/(\d{2})\s*[x×X*]\s*(\d{2})/);
   const dia = blob.match(/(?:קוטר|תבנית עגולה|עגולה)\s*(?:של)?\s*(\d{2})/);
@@ -427,7 +456,79 @@ export function parseRecipeTextLocal(raw, sourceKind = "text") {
   else if (dia) pan = { shape: "round", diameter: Number(dia[1]) };
   const servings = num(blob.match(/(\d+)\s*(?:מנות|סועדים)/)?.[1]);
   const v2 = sanitizeV2({ type, servings, pan: type === "bake" ? pan : null, ingredients, steps, ovenTemp: detectTemp(blob), source: { kind: sourceKind } });
-  return { title: title.slice(0, 120), notes: notes.join("\n"), v2: autoLinkRefs(v2) };
+  return { title: cleanLine(title).slice(0, 120), notes: notes.join("\n"), v2: autoLinkRefs(cleanV2(v2, { moveLoose: true }).v2) };
+}
+
+/* ---------------- deterministic clean-up of steps / ingredients ---------------- */
+
+/** an ingredient line sitting among the steps — stricter than looksLikeIngredient so "180 מעלות לחמם" stays a step */
+function strictIngredient(t) {
+  if (!looksLikeIngredient(t)) return false;
+  if (/דקות|דקה|שעות|שעה|מעלות|°|שניות/.test(t)) return /^\d+\s*(?:גרם|מ"ל|מל|כוס|כפית|כף)/.test(t);
+  const p = parseIngredientLine(t);
+  return !!(p && p.amount != null && (p.unit || p.name.split(/\s+/).length <= 3));
+}
+const isLabelHeading = (t) => /^(אופן\s*(ה)?הכנה|הכנה|הוראות( הכנה)?|מצרכים|רכיבים)$/.test(normKey(t));
+
+/**
+ * Steps must only hold instructions. Ingredient-list lines, section labels and group headings that leaked into
+ * the steps are removed (or, with moveLoose, ingredient lines that are not in the list yet are moved to it);
+ * remaining headings become `heading` entries; bullets / LaTeX are stripped. Never touches amounts of existing
+ * ingredients. Returns { v2, report } — report is for the before/after preview.
+ */
+export function cleanV2(input, { moveLoose = false } = {}) {
+  const v2 = sanitizeV2(JSON.parse(JSON.stringify(input)));
+  const report = { removed: [], moved: [], headings: [], fixed: [], byId: {}, changed: false };
+  // existing ingredient glitches: "2 ביצים" whose name became "בגודל L"
+  for (const ing of v2.ingredients) {
+    if (ing.unit === "ביצים" && !/ביצ/.test(ing.name)) {
+      report.fixed.push(`${ing.name} ← ביצים (הערה: ${ing.name})`);
+      ing.note = [ing.name, ing.note].filter(Boolean).join("; ").slice(0, 120);
+      ing.name = "ביצים";
+    }
+    const cleaned = cleanLine(ing.name);
+    if (cleaned !== ing.name && cleaned) ing.name = cleaned;
+  }
+  const groupKeys = new Set(v2.ingredients.map((i) => normKey(i.group)).filter(Boolean));
+  const ingKey = (i) => normKey(i.name);
+  const hasIng = (parsed) => v2.ingredients.some((i) => ingKey(i) && (ingKey(i) === normKey(parsed.name) || normKey(parsed.name).includes(ingKey(i)) || ingKey(i).includes(normKey(parsed.name))));
+  const labelIdx = v2.steps.findIndex((s) => !s.heading && sectionOf(s.text) === "steps");
+  const out = [];
+  const auto = new Set(); // headings detected from plain text (explicit ones she created are always kept)
+  const raw = v2.steps;
+  for (let i = 0; i < raw.length; i++) {
+    const st = raw[i];
+    const before = st.text;
+    const mark = (k) => { report.byId[st.id] = k; };
+    const t = cleanLine(st.text);
+    const inIngPart = labelIdx >= 0 && i < labelIdx; // everything above "אופן הכנה" is the ingredient section
+    if (!t) { mark("removed"); report.removed.push(before); continue; }
+    if (sectionOf(t) || isLabelHeading(t.replace(/[:：]$/, ""))) { mark("label"); report.removed.push(before); continue; }
+    if (inIngPart || (!st.heading && strictIngredient(t))) {
+      const h = headingOf(st.text, "");
+      if (h && !looksLikeIngredient(t)) { mark("group"); report.removed.push(before); continue; } // group heading of the ingredient part
+      const parsed = parseIngredientLine(t);
+      if (parsed && looksLikeIngredient(t) && !hasIng(parsed)) {
+        if (moveLoose) { v2.ingredients.push({ ...parsed, group: [...out].reverse().find((x) => x.heading)?.text || "" }); mark("moved"); report.moved.push(before); }
+        else { mark("ingredient"); report.removed.push(before); }
+      } else { mark("ingredient"); report.removed.push(before); }
+      continue;
+    }
+    const heading = st.heading ? t.replace(/[:：]\s*$/, "") : headingOf(st.text, raw[i + 1] && !raw[i + 1].heading ? raw[i + 1].text : "");
+    if (heading) {
+      if (groupKeys.has(normKey(heading)) && labelIdx < 0 && out.every((x) => x.heading)) { mark("group"); report.removed.push(before); continue; }
+      out.push({ ...st, text: heading.slice(0, 120), heading: true, refs: [], timer: null, temp: null });
+      if (!st.heading) { auto.add(st.id); mark("heading"); report.headings.push(heading); }
+      continue;
+    }
+    out.push({ ...st, text: t, heading: false });
+    if (t !== before.trim()) { mark("fixed"); report.fixed.push(before); }
+  }
+  // headings with nothing after them are pointless
+  while (out.length && out.at(-1).heading && auto.has(out.at(-1).id)) { const h = out.pop(); report.byId[h.id] = "removed"; report.removed.push(h.text); }
+  v2.steps = out;
+  report.changed = report.removed.length + report.moved.length + report.headings.length + report.fixed.length > 0;
+  return { v2, report };
 }
 
 /** AI response (schema in lib/recipe-ai.js) → {title, notes, v2} */
@@ -446,7 +547,7 @@ export function fromAiRecipe(r, sourceKind, url = "") {
   const map = {};
   for (const ing of v2.ingredients) { const nid = uid("i"); map[ing.id] = nid; ing.id = nid; }
   for (const s of v2.steps) s.refs = s.refs.map((x) => ({ ...x, ing: map[x.ing] || x.ing })).filter((x) => v2.ingredients.some((i) => i.id === x.ing));
-  return { title: String(r?.title ?? "").trim().slice(0, 120), notes: String(r?.notes ?? ""), v2: autoLinkRefs(v2) };
+  return { title: cleanLine(String(r?.title ?? "")).slice(0, 120), notes: String(r?.notes ?? ""), v2: autoLinkRefs(cleanV2(v2, { moveLoose: true }).v2) };
 }
 
 

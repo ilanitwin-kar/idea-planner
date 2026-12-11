@@ -5,8 +5,9 @@ import {
   fmtNum, loadProgress, saveProgress, detectTimer,
   activeRecipes, stageLabel, timerLeftMs, endedAgoText,
   RESULTS, loadHistory, historyOf, addHistory, deleteHistory, dropHistory, latestNote, historySummary, todayIso, fmtDateHe,
-  loadFavs, toggleFav, touchRecent, loadRecents, organizeRecipes, stepTimerOf,
+  loadFavs, toggleFav, touchRecent, loadRecents, organizeRecipes, stepTimerOf, cleanV2, parseIngredientLine,
 } from "./recipe-model.js";
+import { cleanLine, findWord } from "./lib/recipe-text.js";
 import { loadPhotos, savePhotos, deletePhotos, photosCached, loadAllPhotos, movePhoto, MAX_GALLERY } from "./recipe-photos.js";
 import { installAudioUnlock, unlockAudio, startRinging, stopRinging } from "./timer-alarm.js";
 import { applyDictationCommands, joinDictation, liveDisplay, DICTATION_COMMANDS } from "./lib/dictation.js";
@@ -70,6 +71,11 @@ export function initRecipesUi(c) {
   layer.addEventListener("click", onLayerClick);
   layer.addEventListener("input", onLayerInput);
   layer.addEventListener("change", onLayerChange);
+  layer.addEventListener("keydown", (e) => {
+    if (!screen?.edit || !e.target.closest?.("[data-ed]")) return;
+    if (e.key === "Escape") { screen.edit = null; paint(); }
+    else if (e.key === "Enter" && e.target.matches("input[data-ef]")) { e.preventDefault(); saveEdit(); }
+  });
   sheet.addEventListener("click", onSheetClick);
   installAudioUnlock();
   alarmEl = document.createElement("div");
@@ -98,6 +104,27 @@ export function initRecipesUi(c) {
   restoreTimers();
   tick();
   renderActive();
+}
+
+/** Display model: the saved recipe with leaked ingredient lines / headings tidied for display only (nothing is saved). */
+function viewModel(rec) {
+  const raw = recipeV2(rec);
+  const { v2, report } = cleanV2(raw);
+  const stepIdx = new Map(raw.steps.map((x, i) => [x.id, i]));
+  return { raw, v2: autoLinkRefs(v2), report, stepIdx };
+}
+const viewV2 = (rec) => viewModel(rec).v2;
+/** cook model: headings are not steps (they become a small title on the step below them) */
+function cookV2(rec) {
+  const v = viewV2(rec);
+  let sec = "";
+  const steps = [];
+  for (const st of v.steps) {
+    if (st.heading) { sec = st.text; continue; }
+    steps.push({ ...st, _sec: sec });
+    sec = "";
+  }
+  return { ...v, steps };
 }
 
 const recipes = () => ctx.getState().recipes ?? [];
@@ -179,6 +206,7 @@ function closeLayer() {
 }
 function paint() {
   if (!screen) return;
+  captureEdit();
   const fn = { view: paintView, input: paintInput, review: paintReview, cook: paintCook }[screen.name];
   layer.className = `rv-layer rv-layer--${screen.name}`;
   layer.innerHTML = fn();
@@ -255,7 +283,7 @@ function stepRefsHtml(v2, s, factor, grams) {
       if (!ing) return "";
       const part = r.amount != null ? { ...ing, amount: r.amount } : ing;
       const amt = grams ? gramsText(part, factor) : ingredientAmountText(part, factor);
-      return `<span class="rv-chip">${esc(ing.name)}${amt ? ` · <b>${esc(amt)}</b>` : ""}</span>`;
+      return `<span class="rv-chip">${amt ? `<b>${esc(amt)}</b> ` : ""}${esc(ing.name)}</span>`;
     })
     .join("");
 }
@@ -445,7 +473,7 @@ async function galleryAction(act, i, fromEdit) {
 /** photos live in IndexedDB; loaded after the first paint, then the page repaints */
 function photosFor(id) {
   const ph = photosCached(id);
-  if (!ph) void loadPhotos(id).then(() => { if (screen?.name === "view" && screen.id === id) { const y = layer.scrollTop; paint(); layer.scrollTop = y; } });
+  if (!ph) void loadPhotos(id).then(() => { if (screen?.name === "view" && screen.id === id && !screen.edit) { const y = layer.scrollTop; paint(); layer.scrollTop = y; } });
   return ph || { source: [], cover: "", gallery: [] };
 }
 function sourceButtonHtml(pages) {
@@ -453,7 +481,7 @@ function sourceButtonHtml(pages) {
       <img src="${pages[0]}" alt=""><span class="rv-source-text"><b>המקור</b><span>${pages.length > 1 ? `${pages.length} דפים — ` : ""}לבדיקה מול המצרכים</span></span>${ICON.chev ?? ""}</button>`;
 }
 /** a step's sentence with the (scaled) amounts written right after each ingredient name */
-function stepBlockHtml(rec, v2, s, n, f) {
+function stepBlockHtml(rec, v2, s, n, f, ri = -1) {
   const { html, rest } = inlineAmounts(v2, s, f, v2.type === "bake");
   const tm = stepTimerOf(s, v2.type);
   const t = tm ? [...timers.values()].find((x) => x.recipeId === rec.id && x.key === `step:${s.id}`) : null;
@@ -463,7 +491,7 @@ function stepBlockHtml(rec, v2, s, n, f) {
         ${t ? `<span class="rv-pill-time" data-timer-left="${t.id}">${t.done ? "הסתיים" : fmtClock(timerLeftMs(t))}</span><button type="button" class="btn btn--secondary btn--sm" data-act="timer-cancel" data-id="${t.id}">${t.done ? "סגירה" : "עצירה"}</button>`
           : `<button type="button" class="btn btn--sm rv-autotimer-btn" data-act="timer-start" data-step="${esc(s.id)}">${ICON.timer}<span>הפעלת טיימר</span></button>`}
       </div>` : "";
-  return `<li class="rv-step"><div class="rv-step-main"><div class="rv-step-text">${html}</div>
+  return `<li class="rv-step"><div class="rv-step-main"><div class="rv-step-text rv-tap" data-act="step-edit" data-i="${ri}" role="button" aria-label="עריכת השלב">${html}</div>
       ${rest ? `<div class="rv-chips">${rest}</div>` : ""}${timerRow}</div></li>`;
 }
 function prevNoteHtml(id) {
@@ -487,7 +515,8 @@ function logTabHtml(rec) {
 function paintView() {
   const rec = findRec(screen.id);
   if (!rec) return "";
-  const v2 = autoLinkRefs(recipeV2(rec));
+  const vm = viewModel(rec);
+  const v2 = vm.v2;
   const f = scaleFactor(v2, targetFor(rec.id, v2));
   const prog = loadProgress()[rec.id];
   const ph = photosFor(rec.id);
@@ -496,39 +525,62 @@ function paintView() {
   const sum = historySummary(hist);
   const fav = !!loadFavs()[rec.id];
   const groups = [];
-  for (const ing of v2.ingredients) {
+  v2.ingredients.forEach((ing, ri) => {
     let g = groups.find((x) => x.name === ing.group);
     if (!g) groups.push((g = { name: ing.group, items: [] }));
-    g.items.push(ing);
-  }
-  const meta = [v2.ovenTemp ? `תנור ${fmtNum(v2.ovenTemp)}°` : "", v2.steps.length ? `${v2.steps.length} שלבים` : "", sum.count ? `בוצע ${sum.count === 1 ? "פעם אחת" : `${sum.count} פעמים`}` : ""].filter(Boolean).join(" · ");
+    g.items.push({ ing, ri });
+  });
+  const edit = screen.edit || null;
+  const realSteps = v2.steps.filter((x) => !x.heading).length;
+  const meta = [v2.ovenTemp ? `תנור ${fmtNum(v2.ovenTemp)}°` : "", realSteps ? `${realSteps} שלבים` : "", sum.count ? `בוצע ${sum.count === 1 ? "פעם אחת" : `${sum.count} פעמים`}` : ""].filter(Boolean).join(" · ");
   const hero = heroHtml(rec.id, ph, v2.type);
   const tabs = [["ing", "חומרים"], ["steps", "שלבים"], ["log", sum.count ? `יומן · ${sum.count}` : "יומן"]];
   let content = "";
   if (tab === "ing") {
+    const newGroup = edit?.kind === "ing" && edit.i < 0 ? edit.group ?? "" : null;
+    if (newGroup !== null && !groups.some((g) => g.name === newGroup)) groups.push({ name: newGroup, items: [] });
     content = groups.length ? groups.map((g) => `${g.name ? `<div class="rv-group-name">${esc(g.name)}</div>` : ""}<div class="group-list rv-ings">${g.items
-      .map((i) => `<div class="rv-ing"><span class="rv-ing-name">${esc(i.name)}</span><span class="rv-ing-amt">${esc(gramsText(i, f) || (i.toTaste ? "לפי הטעם" : ""))}</span></div>`)
-      .join("")}</div>`).join("") : '<div class="rv-muted">אין מצרכים. אפשר להוסיף בעריכה.</div>';
+      .map(({ ing: i, ri }) => (edit?.kind === "ing" && edit.i === ri
+        ? ingEditorHtml(edit, ri, v2)
+        : `<div class="rv-ing rv-tap" data-act="ing-edit" data-i="${ri}" role="button" aria-label="עריכת מצרך"><span class="rv-ing-amt">${esc(gramsText(i, f) || (i.toTaste ? "לפי הטעם" : ""))}</span><span class="rv-ing-name">${esc(i.name)}${i.note ? `<small class="rv-ing-note">${esc(i.note)}</small>` : ""}</span></div>`))
+      .join("")}${newGroup === g.name ? ingEditorHtml(edit, -1, v2) : ""}</div>
+      ${newGroup === g.name ? "" : `<button type="button" class="link-btn rv-add-inline" data-act="ing-new" data-g="${esc(g.name)}">+ הוספת מצרך${g.name ? ` ל${esc(g.name)}` : ""}</button>`}`).join("") : `<div class="rv-muted">אין מצרכים.</div><button type="button" class="link-btn rv-add-inline" data-act="ing-new" data-g="">+ הוספת מצרך</button>`;
     if (String(rec.notes ?? "").trim()) content += `<div class="section-label">הערות</div><div class="rv-card rv-notes">${esc(rec.notes)}</div>`;
   } else if (tab === "steps") {
-    content = `${prevNoteHtml(rec.id)}${v2.steps.length ? `<ol class="rv-steps">${v2.steps.map((st, n) => stepBlockHtml(rec, v2, st, n + 1, f)).join("")}</ol>` : '<div class="rv-muted">אין שלבים. אפשר להוסיף בעריכה.</div>'}`;
+    const newStep = edit?.kind === "step" && edit.i < 0;
+    const vis = v2.steps.map((st) => vm.stepIdx.get(st.id));
+    const rows = v2.steps.map((st, n) => {
+      const ri = vis[n];
+      if (edit?.kind === "step" && edit.i === ri) return `<li class="rv-step-ed">${stepEditorHtml(edit, ri, vis[n - 1], vis[n + 1])}</li>`;
+      if (st.heading) return `<li class="rv-step-heading rv-tap" data-act="step-edit" data-i="${ri}" role="button" aria-label="עריכת כותרת">${esc(st.text)}</li>`;
+      return stepBlockHtml(rec, v2, st, n + 1, f, ri);
+    }).join("");
+    const tidyBanner = vm.report.changed
+      ? `<div class="rv-banner rv-tidy-banner"><span>במתכון הזה יש שורות מצרכים או כותרות בתוך השלבים. כאן הם מוצגים מסודרים — אפשר לשמור את הסידור.</span>
+          <button type="button" class="btn btn--secondary btn--sm" data-act="tidy">סידור מחדש</button></div>` : "";
+    content = `${tidyBanner}${prevNoteHtml(rec.id)}${rows || newStep ? `<ol class="rv-steps">${rows}${newStep ? `<li class="rv-step-ed">${stepEditorHtml(edit, -1)}</li>` : ""}</ol>` : '<div class="rv-muted">אין שלבים.</div>'}
+      ${newStep ? "" : `<div class="rv-add-row"><button type="button" class="link-btn rv-add-inline" data-act="step-new" data-h="0">+ הוספת שלב</button><button type="button" class="link-btn rv-add-inline" data-act="step-new" data-h="1">+ הוספת כותרת</button></div>`}`;
   } else content = logTabHtml(rec);
   return `<header class="rv-bar rv-bar--over">
       <button type="button" class="rv-back" data-act="close">${ICON.back}<span>מתכונים</span></button>
       <span class="rv-bar-actions">
         <button type="button" class="icon-btn rv-fav ${fav ? "is-on" : ""}" data-act="fav" aria-pressed="${fav}" aria-label="${fav ? "הסרה ממועדפים" : "הוספה למועדפים"}">${fav ? ICON.starOn : ICON.star}</button>
-        <button type="button" class="btn btn--secondary btn--sm rv-edit-btn" data-act="edit">${ICON.pencil}<span>עריכה</span></button>
+        <button type="button" class="link-btn rv-edit-btn" data-act="edit">${ICON.pencil}<span>עריכה מלאה</span></button>
       </span>
     </header>
     ${hero}
     <div class="rv-body rv-body--page">
-      <h1 class="rv-title">${esc(rec.title)}</h1>
+      ${edit?.kind === "title"
+        ? `<div class="rv-ed rv-ed--title" data-ed="title:"><input class="input rv-title-input" data-ef="title" maxlength="120" value="${esc(edit.vals.title)}" aria-label="שם המתכון">
+            <div class="rv-ed-line rv-ed-actions"><button type="button" class="btn btn--secondary btn--sm" data-act="ed-cancel">ביטול</button><button type="button" class="btn btn--sm" data-act="ed-save">שמירה</button></div></div>`
+        : `<h1 class="rv-title rv-tap" data-act="title-edit" role="button" aria-label="עריכת שם המתכון">${esc(rec.title)}<span class="rv-title-pen">${ICON.pencil}</span></h1>`}
       <div class="rv-meta">${typeTag(v2.type)}${meta ? `<span>${esc(meta)}</span>` : ""}</div>
       ${scalerHtml(rec.id, v2)}
       ${ph.source.length ? sourceButtonHtml(ph.source) : ""}
       <div class="segmented rv-tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? "is-active" : ""}" data-act="tab" data-t="${k}">${l}</button>`).join("")}</div>
       <div class="rv-tabbody">${content}</div>
       <div class="rv-foot-links">
+        <button type="button" class="link-btn" data-act="tidy">סידור מחדש של השלבים</button>
         <button type="button" class="link-btn" data-act="legacy-kitchen">תצוגת מטבח קלאסית</button>
         <button type="button" class="link-btn link-btn--danger" data-act="delete">מחיקת מתכון</button>
       </div>
@@ -807,12 +859,14 @@ function syncReview() {
     ing.amount = n(row.querySelector('[data-f="amount"]').value);
     ing.unit = row.querySelector('[data-f="unit"]').value;
     ing.group = row.querySelector('[data-f="group"]').value.trim();
+    ing.note = row.querySelector('[data-f="note"]')?.value.trim() ?? ing.note ?? "";
     ing.toTaste = row.querySelector('[data-f="taste"]').checked;
   });
   layer.querySelectorAll("[data-step]").forEach((row) => {
     const s = v.steps.find((x) => x.id === row.dataset.step);
     if (!s) return;
     s.text = row.querySelector('[data-f="text"]').value.trim();
+    s.heading = !!row.querySelector('[data-f="heading"]')?.checked;
     const mins = n(row.querySelector('[data-f="mins"]').value);
     s.timer = mins ? { minutes: mins, kind: row.querySelector('[data-f="kind"]').value || "cooking" } : null;
   });
@@ -875,6 +929,7 @@ function paintReview() {
             <input class="input rv-grow" data-f="name" value="${esc(i.name)}" placeholder="מצרך" aria-label="מצרך">
           </div>
           <div class="rv-edit-line rv-edit-line--sub">
+            <input class="input input--sm rv-grow" data-f="note" value="${esc(i.note || "")}" placeholder="הערה (קצוץ, כתוש…)" aria-label="הערה">
             <input class="input input--sm rv-grow" data-f="group" value="${esc(i.group)}" placeholder="קבוצה (לבצק, לקרם…)" aria-label="קבוצה">
           </div>
           <div class="rv-edit-line rv-edit-line--tools">
@@ -898,6 +953,7 @@ function paintReview() {
             <select class="input input--sm" data-f="kind" aria-label="סוג טיימר">${TIMER_KINDS.map((k) => `<option value="${k.id}" ${k.id === (s.timer?.kind || (v.type === "bake" ? "other" : "cooking")) ? "selected" : ""}>${k.label}</option>`).join("")}</select>
           </div>
           <div class="rv-edit-line rv-edit-line--tools">
+            <label class="rv-taste"><input type="checkbox" data-f="heading" ${s.heading ? "checked" : ""}><span>כותרת (לא שלב)</span></label>
             <span class="rv-grow"></span>
             <button type="button" class="icon-btn rv-mv" data-act="step-mv" data-d="-1" data-id="${esc(s.id)}" aria-label="הזזה למעלה">${ICON.up}</button>
             <button type="button" class="icon-btn rv-mv" data-act="step-mv" data-d="1" data-id="${esc(s.id)}" aria-label="הזזה למטה">${ICON.down}</button>
@@ -935,7 +991,8 @@ async function saveReview() {
   const ids = new Set(v.ingredients.map((i) => i.id));
   for (const s of v.steps) {
     s.refs = s.refs.filter((r) => ids.has(r.ing));
-    if (!s.timer) s.timer = detectTimer(s.text, v.type);
+    if (s.heading) { s.timer = null; s.refs = []; }
+    else if (!s.timer) s.timer = detectTimer(s.text, v.type);
   }
   const clean = autoLinkRefs(sanitizeV2(v));
   const existing = d.id ? findRec(d.id) : null;
@@ -960,6 +1017,253 @@ async function saveReview() {
   draft = null;
   ctx.toast(existing ? "המתכון עודכן." : "המתכון נשמר.");
   show("view", { id: rec.id });
+}
+
+/* ============ inline editing on the recipe page ============
+ * Tap the title / an ingredient / a step to edit just that row, with save + cancel. Every save writes the whole
+ * recipe through persistV2 (same path as the full editor), so photos, history, favourites, scale and notes are
+ * never touched. Indexes refer to the SAVED (raw) lists, not the tidied display lists. */
+
+const editKey = (e) => `${e.kind}:${e.i ?? ""}`;
+function captureEdit() {
+  const e = screen?.edit;
+  if (!e || !layer) return;
+  const root = layer.querySelector("[data-ed]");
+  if (!root || root.dataset.ed !== editKey(e)) return;
+  root.querySelectorAll("[data-ef]").forEach((el) => { e.vals[el.dataset.ef] = el.type === "checkbox" ? el.checked : el.value; });
+}
+const editDirty = (e) => JSON.stringify(e.vals) !== e.orig;
+/** closes an open inline editor if nothing was typed; otherwise asks her to save or cancel first */
+function leaveEdit() {
+  const e = screen?.edit;
+  if (!e) return true;
+  captureEdit();
+  if (editDirty(e)) { ctx.toast("יש עריכה פתוחה — שמרי או בטלי אותה קודם."); return false; }
+  screen.edit = null;
+  return true;
+}
+function amountText(a) { return a == null ? "" : String(Math.round(a * 1000) / 1000); }
+function startEdit(act, b) {
+  const rec = findRec(screen.id);
+  if (!rec) return;
+  const next = { "title-edit": "title", "ing-edit": "ing", "ing-new": "ing", "step-edit": "step", "step-new": "step" }[act];
+  const i = act.endsWith("-new") ? -1 : Number(b.dataset.i);
+  if (screen.edit && editKey(screen.edit) === `${next}:${act === "title-edit" ? "" : i}`) return;
+  if (!leaveEdit()) return;
+  const vm = viewModel(rec);
+  let vals;
+  let group = "";
+  if (act === "title-edit") vals = { title: rec.title };
+  else if (act === "ing-edit") {
+    const g = vm.v2.ingredients[i];
+    if (!g) return;
+    vals = { amount: amountText(g.amount), unit: g.unit, name: g.name, note: g.note || "", group: g.group || "", taste: !!g.toTaste };
+  } else if (act === "ing-new") { group = b.dataset.g || ""; vals = { amount: "", unit: "", name: "", note: "", group, taste: false }; }
+  else if (act === "step-edit") {
+    const st = vm.v2.steps.find((x) => vm.stepIdx.get(x.id) === i);
+    if (!st) return;
+    vals = { text: st.text, heading: !!st.heading };
+  } else vals = { text: "", heading: b.dataset.h === "1" };
+  screen.edit = { kind: next, i: act === "title-edit" ? undefined : i, group, vals, orig: JSON.stringify(vals) };
+  if (act === "ing-new" || act === "step-new") screen.tab = act === "ing-new" ? "ing" : "steps";
+  const y = layer.scrollTop;
+  paint();
+  layer.scrollTop = y;
+  const first = layer.querySelector("[data-ed] [data-ef]");
+  first?.focus({ preventScroll: true });
+  layer.querySelector("[data-ed]")?.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+/** writes the recipe: mutate(v2) runs on a fresh copy of the SAVED model */
+function persistV2(id, mutate, { title, extra } = {}) {
+  const rec = findRec(id);
+  if (!rec) return null;
+  const v = JSON.parse(JSON.stringify(recipeV2(rec)));
+  mutate(v);
+  const clean = autoLinkRefs(sanitizeV2(v));
+  const patch = legacyFieldsFromV2(clean, (title ?? rec.title).trim(), rec.notes ?? "");
+  if (!rec.v2 && !rec.legacyBackup) {
+    patch.legacyBackup = { mixGroups: rec.mixGroups, bowls: rec.bowls, ingredients: rec.ingredients, steps: rec.steps, extras: rec.extras, savedAt: new Date().toISOString() };
+  }
+  patch.bowls = [];
+  patch.extras = "";
+  patch.id = rec.id;
+  Object.assign(patch, extra || {});
+  const out = ctx.upsertRecipe(ctx.getState(), patch);
+  if (out) ctx.persist();
+  return out;
+}
+function parseAmountInput(t) {
+  const x = cleanLine(String(t ?? ""));
+  if (!x) return { ok: true, v: null };
+  const p = parseIngredientLine(`${x} x`);
+  return p && p.amount != null && p.amount >= 0 ? { ok: true, v: p.amount } : { ok: false, v: null };
+}
+function saveEdit() {
+  const s = screen;
+  captureEdit();
+  const e = s?.edit;
+  if (!e) return;
+  const id = s.id;
+  const v = e.vals;
+  let ok = false;
+  if (e.kind === "title") {
+    const t = cleanLine(v.title);
+    if (!t) { ctx.toast("חסר שם למתכון."); return; }
+    ok = !!persistV2(id, () => {}, { title: t });
+  } else if (e.kind === "ing") {
+    const name = cleanLine(v.name);
+    const am = parseAmountInput(v.amount);
+    if (!name) { ctx.toast("חסר שם מצרך."); return; }
+    if (!am.ok) { ctx.toast("הכמות לא ברורה — מספר, שבר (½) או ריק."); return; }
+    const obj = { name, amount: am.v, unit: v.unit || "", note: cleanLine(v.note), group: cleanLine(v.group), toTaste: !!v.taste };
+    ok = !!persistV2(id, (m) => {
+      if (e.i < 0 || !m.ingredients[e.i]) {
+        let at = m.ingredients.length;
+        for (let k = m.ingredients.length - 1; k >= 0; k--) if (m.ingredients[k].group === obj.group) { at = k + 1; break; }
+        m.ingredients.splice(at, 0, { id: "", ...obj });
+      } else Object.assign(m.ingredients[e.i], obj);
+    });
+  } else {
+    let text = String(v.text ?? "").split(/\n+/).map((l) => cleanLine(l)).filter(Boolean).join(" ");
+    if (v.heading) text = text.replace(/[:：]\s*$/, "");
+    if (!text) { ctx.toast(v.heading ? "חסרה כותרת." : "חסר טקסט לשלב."); return; }
+    ok = !!persistV2(id, (m) => {
+      const st = m.steps[e.i];
+      if (e.i < 0 || !st) { m.steps.push({ id: "", text, heading: !!v.heading, refs: [], timer: v.heading ? null : detectTimer(text, m.type), temp: null }); return; }
+      if (st.text !== text || !!st.heading !== !!v.heading) {
+        st.text = text;
+        st.heading = !!v.heading;
+        st.refs = [];
+        st.timer = v.heading ? null : detectTimer(text, m.type);
+        if (v.heading) st.temp = null;
+      }
+    });
+  }
+  if (!ok) { ctx.toast("לא הצלחתי לשמור."); return; }
+  s.edit = null;
+  const y = layer.scrollTop;
+  paint();
+  layer.scrollTop = y;
+  ctx.toast("נשמר.");
+}
+function deleteEdit() {
+  const s = screen;
+  captureEdit();
+  const e = s?.edit;
+  if (!e || e.i < 0) { if (e) { s.edit = null; paint(); } return; }
+  const what = e.kind === "ing" ? "המצרך" : e.vals.heading ? "הכותרת" : "השלב";
+  void askConfirm({ title: `למחוק את ${what}?`, text: `${what} יימחק מהמתכון. שאר המתכון לא ישתנה.`, ok: "מחיקה", danger: true }).then((yes) => {
+    if (!yes || screen !== s || s.edit !== e) return;
+    persistV2(s.id, (m) => { (e.kind === "ing" ? m.ingredients : m.steps).splice(e.i, 1); });
+    s.edit = null;
+    const y = layer.scrollTop;
+    paint();
+    layer.scrollTop = y;
+  });
+}
+function moveEdit(to) {
+  const s = screen;
+  captureEdit();
+  const e = s?.edit;
+  if (!e || e.i < 0 || !Number.isInteger(to) || to < 0) return;
+  persistV2(s.id, (m) => {
+    const arr = e.kind === "ing" ? m.ingredients : m.steps;
+    if (to >= arr.length) return;
+    [arr[e.i], arr[to]] = [arr[to], arr[e.i]];
+  });
+  e.i = to;
+  const y = layer.scrollTop;
+  paint();
+  layer.scrollTop = y;
+}
+function ingEditorHtml(e, ri, v2) {
+  const v = e.vals;
+  const unitOpts = `<option value="">—</option>${[...new Set([...UNITS, v.unit].filter(Boolean))].map((x) => `<option ${x === v.unit ? "selected" : ""}>${esc(x)}</option>`).join("")}`;
+  const mv = ri >= 0
+    ? `${ri > 0 ? `<button type="button" class="icon-btn rv-mv" data-act="ed-mv" data-to="${ri - 1}" aria-label="הזזה למעלה">${ICON.up}</button>` : ""}${ri < v2.ingredients.length - 1 ? `<button type="button" class="icon-btn rv-mv" data-act="ed-mv" data-to="${ri + 1}" aria-label="הזזה למטה">${ICON.down}</button>` : ""}<button type="button" class="icon-btn rv-del" data-act="ed-del" aria-label="מחיקת מצרך">${ICON.trash}</button>`
+    : "";
+  return `<div class="rv-ed rv-ed--ing" data-ed="${editKey(e)}">
+    <div class="rv-ed-line">
+      <input class="input rv-num" data-ef="amount" type="text" inputmode="decimal" value="${esc(v.amount)}" placeholder="כמות" aria-label="כמות">
+      <select class="input rv-unit-sel" data-ef="unit" aria-label="יחידה">${unitOpts}</select>
+      <input class="input rv-grow" data-ef="name" value="${esc(v.name)}" placeholder="מצרך" aria-label="שם המצרך">
+    </div>
+    <div class="rv-ed-line">
+      <input class="input input--sm rv-grow" data-ef="note" value="${esc(v.note)}" placeholder="הערה (קצוץ, כתוש…)" aria-label="הערה">
+      <input class="input input--sm rv-grow" data-ef="group" value="${esc(v.group)}" placeholder="קבוצה" aria-label="קבוצה">
+    </div>
+    <div class="rv-ed-line rv-ed-tools"><label class="rv-taste"><input type="checkbox" data-ef="taste" ${v.taste ? "checked" : ""}><span>לפי הטעם</span></label>${mv}</div>
+    <div class="rv-ed-line rv-ed-actions"><button type="button" class="btn btn--secondary btn--sm" data-act="ed-cancel">ביטול</button><button type="button" class="btn btn--sm" data-act="ed-save">שמירה</button></div>
+  </div>`;
+}
+function stepEditorHtml(e, ri, prevRi, nextRi) {
+  const v = e.vals;
+  const mv = ri >= 0
+    ? `${prevRi != null ? `<button type="button" class="icon-btn rv-mv" data-act="ed-mv" data-to="${prevRi}" aria-label="הזזה למעלה">${ICON.up}</button>` : ""}${nextRi != null ? `<button type="button" class="icon-btn rv-mv" data-act="ed-mv" data-to="${nextRi}" aria-label="הזזה למטה">${ICON.down}</button>` : ""}<button type="button" class="icon-btn rv-del" data-act="ed-del" aria-label="מחיקה">${ICON.trash}</button>`
+    : "";
+  return `<div class="rv-ed rv-ed--step" data-ed="${editKey(e)}">
+    <div class="rv-ed-kind">${v.heading ? "כותרת" : "שלב"}</div>
+    <textarea class="textarea" data-ef="text" rows="${v.heading ? 1 : 4}" placeholder="${v.heading ? "למשל: תפיחה שנייה" : "מה עושים בשלב הזה?"}">${esc(v.text)}</textarea>
+    <div class="rv-ed-line rv-ed-tools"><button type="button" class="link-btn" data-act="ed-heading">${v.heading ? "הפכי לשלב רגיל" : "הפכי לכותרת"}</button><span class="rv-grow"></span>${mv}</div>
+    <div class="rv-ed-line rv-ed-actions"><button type="button" class="btn btn--secondary btn--sm" data-act="ed-cancel">ביטול</button><button type="button" class="btn btn--sm" data-act="ed-save">שמירה</button></div>
+  </div>`;
+}
+
+/* ============ "סידור מחדש": deterministic clean-up of a saved recipe, with a before/after preview ============ */
+
+const clip = (t, n = 70) => (String(t).length > n ? `${String(t).slice(0, n)}…` : String(t));
+function askTidy(raw, after, report) {
+  const TAG = { removed: "יוסר", label: "יוסר — תווית", group: "יוסר — כותרת מצרכים", ingredient: "יוסר — שורת מצרך", moved: "יעבור למצרכים", heading: "יהפוך לכותרת", fixed: "ינוקה" };
+  const before = raw.steps.map((st) => {
+    const k = report.byId[st.id];
+    return `<li class="${k ? `is-${k}` : ""}"><span class="rv-tidy-t">${esc(clip(st.text))}</span>${k ? `<span class="rv-tidy-tag">${TAG[k] || ""}</span>` : ""}</li>`;
+  }).join("");
+  let n = 0;
+  const afterSteps = after.steps.map((st) => (st.heading
+    ? `<li class="is-h">${esc(clip(st.text))}</li>`
+    : `<li><span class="rv-tidy-n">${++n}</span><span class="rv-tidy-t">${esc(clip(st.text))}</span></li>`)).join("");
+  const fixedIng = report.fixed.filter((x) => /←/.test(x));
+  const moved = after.ingredients.length - raw.ingredients.length;
+  const removed = report.removed.length;
+  const summary = [removed ? `${removed} שורות יוסרו מהשלבים` : "", report.headings.length ? `${report.headings.length} יהפכו לכותרות` : "", moved > 0 ? `${moved} מצרכים יתווספו לרשימה` : "", fixedIng.length ? "תוקן שם מצרך" : ""].filter(Boolean).join(" · ");
+  return new Promise((resolve) => {
+    const el = document.createElement("div");
+    el.className = "rv-confirm rv-tidy";
+    el.setAttribute("dir", "rtl");
+    el.setAttribute("role", "dialog");
+    el.innerHTML = `<div class="rv-confirm-card rv-tidy-card"><h3>סידור מחדש של המתכון</h3>
+      <p>${esc(summary || "ניקוי קל")}. התמונות, היומן, המועדפים וההערות לא משתנים, והגרסה הקודמת נשמרת במכשיר.</p>
+      <div class="rv-tidy-scroll">
+        <div class="rv-tidy-col"><div class="rv-tidy-h">לפני · ${raw.steps.length} רשומות</div><ul class="rv-tidy-list">${before}</ul></div>
+        <div class="rv-tidy-col rv-tidy-col--after"><div class="rv-tidy-h">אחרי · ${n} שלבים</div><ol class="rv-tidy-list rv-tidy-list--after">${afterSteps}</ol>
+          ${moved > 0 ? `<div class="rv-tidy-h rv-tidy-h2">יתווספו למצרכים</div><ul class="rv-tidy-list">${report.moved.map((m) => `<li>${esc(clip(m))}</li>`).join("")}</ul>` : ""}
+          ${fixedIng.length ? `<div class="rv-tidy-h rv-tidy-h2">תיקון מצרכים</div><ul class="rv-tidy-list">${fixedIng.map((m) => `<li>${esc(clip(m))}</li>`).join("")}</ul>` : ""}</div>
+      </div>
+      <div class="rv-confirm-btns"><button type="button" class="btn btn--secondary" data-c="no">ביטול</button><button type="button" class="btn" data-c="yes">החלפה בגרסה המסודרת</button></div></div>`;
+    const done = (v) => { el.remove(); resolve(v); };
+    el.addEventListener("click", (e) => { const c = e.target.closest("[data-c]")?.dataset.c; if (c) done(c === "yes"); else if (e.target === el) done(false); });
+    document.body.appendChild(el);
+    el.querySelector('[data-c="no"]').focus();
+  });
+}
+async function tidyRecipe(id) {
+  const rec = findRec(id);
+  if (!rec) return;
+  if (screen?.edit && !leaveEdit()) return;
+  const raw = recipeV2(rec);
+  const { v2: after, report } = cleanV2(raw, { moveLoose: true });
+  if (!report.changed) { ctx.toast("אין מה לסדר — השלבים כבר נקיים."); return; }
+  if (!(await askTidy(raw, after, report))) return;
+  const out = persistV2(id, (v) => {
+    const c = cleanV2(v, { moveLoose: true }).v2;
+    v.ingredients = c.ingredients;
+    v.steps = c.steps;
+  }, { extra: { tidyBackup: { ingredients: raw.ingredients, steps: raw.steps, savedAt: new Date().toISOString() } } });
+  if (!out) { ctx.toast("לא הצלחתי לשמור את הסידור."); return; }
+  const p = progressOf(id);
+  if (p.phase === "steps") patchProgress(id, { step: Math.min(p.step || 0, Math.max(0, cookV2(out).steps.length - 1)) });
+  ctx.toast("סודר. הגרסה הקודמת נשמרה במכשיר.");
+  if (screen?.name === "view" && screen.id === id) { screen.tab = "steps"; paint(); }
 }
 
 /* ============ making it now ============ */
@@ -1009,13 +1313,21 @@ function inlineAmounts(v2, s, f, grams) {
     if (!ing) continue;
     const part = r.amount != null ? { ...ing, amount: r.amount } : ing;
     const amt = (grams && !ing.toTaste ? gramsText(part, f) : ingredientAmountText(part, f)) || (ing.toTaste ? "לפי הטעם" : "");
-    const words = [ing.name, ...ing.name.split(/\s+/).filter((w) => w.length >= 3)].map(esc);
-    const hit = words.find((w) => w && html.includes(w));
-    const at = hit ? html.indexOf(hit) : -1;
+    const words = [ing.name, ...ing.name.split(/\s+/).filter((w) => w.length >= 3)];
+    let found = null;
+    for (const w of words) { found = findWord(html, esc(w)); if (found) break; }
+    const hit = found ? html.slice(found.at, found.end) : "";
+    const at = found ? found.at : -1;
     // "2 כוסות קמח" already states a quantity in the text → don't repeat it inline; show the scaled amount as a chip instead
     const quantified = at >= 0 && /[\d½¼¾⅓⅔]/.test(html.slice(Math.max(0, at - 14), at));
-    if (hit && amt && !quantified) html = html.replace(hit, `<span class="rv-in-ing">${hit} <span class="rv-in-amt">${esc(amt)}</span></span>`);
-    else if (!hit || quantified) rest.push(`<span class="rv-chip">${esc(ing.name)}${amt ? ` · <b>${esc(amt)}</b>` : ""}</span>`);
+    if (hit && amt && !quantified) {
+      // amount goes BEFORE the name; a Hebrew prefix glued to the name (את החמאה → את 400 גרם החמאה) stays with the name, "ו" (and) stays in front
+      let pre = html.slice(found.start, found.at);
+      let lead = "";
+      if (pre.startsWith("ו")) { lead = "ו-"; pre = pre.slice(1); }
+      html = `${html.slice(0, found.start)}${lead}<span class="rv-in-ing"><span class="rv-in-amt">${esc(amt)}</span> ${pre}${hit}</span>${html.slice(found.end)}`;
+    }
+    else if (!hit || quantified) rest.push(`<span class="rv-chip">${amt ? `<b>${esc(amt)}</b> ` : ""}${esc(ing.name)}</span>`);
   }
   return { html, rest: rest.join("") };
 }
@@ -1031,7 +1343,7 @@ function timerStripHtml() {
 function paintCook() {
   const rec = findRec(screen.id);
   if (!rec) return "";
-  const v2 = autoLinkRefs(recipeV2(rec));
+  const v2 = cookV2(rec);
   const p = progressOf(rec.id);
   const f = scaleFactor(v2, targetFor(rec.id, v2));
   const bake = v2.type === "bake";
@@ -1049,7 +1361,7 @@ function paintCook() {
         .map((i) => {
           const head = i.group !== g ? ((g = i.group), g ? `<div class="rv-group-name rv-group-name--in">${esc(g)}</div>` : "") : "";
           return `${head}<label class="rv-mise-row ${checked.has(i.id) ? "is-done" : ""}"><input type="checkbox" class="rv-check" data-act-change="mise" data-id="${esc(i.id)}" ${checked.has(i.id) ? "checked" : ""}>
-            <span class="rv-mise-name">${esc(i.name)}</span><span class="rv-mise-g">${esc(i.toTaste && i.amount == null ? "לפי הטעם" : gramsText(i, f))}</span></label>`;
+            <span class="rv-mise-g">${esc(i.toTaste && i.amount == null ? "לפי הטעם" : gramsText(i, f))}</span><span class="rv-mise-name">${esc(i.name)}${i.note ? `<small class="rv-ing-note">${esc(i.note)}</small>` : ""}</span></label>`;
         })
         .join("")}</div>`;
     nav = `<button type="button" class="btn rv-cta-main" data-act="go" data-to="${v2.ovenTemp ? "preheat" : "steps"}">${done === v2.ingredients.length ? "הכל מוכן" : "ממשיכה"}</button>`;
@@ -1074,6 +1386,7 @@ function paintCook() {
       const key = `step:${s.id}`;
       const t = [...timers.values()].find((x) => x.recipeId === rec.id && x.key === key);
       body = `${i === 0 ? prevNoteHtml(rec.id) : ""}<div class="rv-cook-kicker">שלב ${i + 1} מתוך ${total}</div>
+        ${s._sec ? `<div class="rv-cook-sec">${esc(s._sec)}</div>` : ""}
         <div class="rv-progress"><span style="width:${((i + 1) / total) * 100}%"></span></div>
         <p class="rv-cook-step">${html}</p>
         ${rest ? `<div class="rv-chips rv-chips--cook">${rest}</div>` : ""}
@@ -1156,7 +1469,7 @@ function tick() {
   }
   if (changed) {
     persistTimers();
-    if (screen?.name === "cook" || screen?.name === "view") paint();
+    if (screen?.name === "cook" || (screen?.name === "view" && !screen.edit)) paint();
     syncWake();
   } else updateTimerDom();
   syncAlarm();
@@ -1350,7 +1663,7 @@ function renderActive() {
     return;
   }
   const html = list.slice(0, 3).map(({ id, prog, rec }) => {
-    const v2 = recipeV2(rec);
+    const v2 = cookV2(rec);
     const mine = [...timers.values()].filter((t) => t.recipeId === id && !t.done).sort((a, b) => a.endsAt - b.endsAt);
     const single = mine.length === 1 ? mine[0] : null;
     return `<div class="rv-active-row">
@@ -1421,7 +1734,14 @@ function onLayerClick(e) {
       return;
     }
     case "delete": void confirmDelete(s.id); return;
-    case "tab": s.tab = b.dataset.t; paint(); return;
+    case "tab": if (s.edit && !leaveEdit()) return; s.tab = b.dataset.t; paint(); return;
+    case "title-edit": case "ing-edit": case "ing-new": case "step-edit": case "step-new": startEdit(act, b); return;
+    case "ed-cancel": s.edit = null; paint(); return;
+    case "ed-save": saveEdit(); return;
+    case "ed-del": deleteEdit(); return;
+    case "ed-mv": moveEdit(Number(b.dataset.to)); return;
+    case "ed-heading": captureEdit(); s.edit.vals.heading = !s.edit.vals.heading; paint(); layer.querySelector('[data-ef="text"]')?.focus(); return;
+    case "tidy": void tidyRecipe(s.id); return;
     case "gal-add-page": {
       const inp = document.createElement("input");
       inp.type = "file"; inp.accept = "image/*"; inp.multiple = true;
@@ -1519,7 +1839,7 @@ function onLayerClick(e) {
     case "go": patchProgress(s.id, { phase: b.dataset.to, ...(b.dataset.to === "steps" ? { step: progressOf(s.id).step || 0 } : {}) }); paint(); layer.scrollTop = 0; return;
     case "step": {
       const p = progressOf(s.id);
-      const v2 = recipeV2(findRec(s.id));
+      const v2 = cookV2(findRec(s.id));
       const n = (p.step || 0) + Number(b.dataset.d);
       if (n < 0) { if (v2.type === "bake") patchProgress(s.id, { phase: v2.ovenTemp ? "preheat" : "mise" }); }
       else patchProgress(s.id, { step: Math.min(n, v2.steps.length - 1) });
@@ -1540,13 +1860,13 @@ function onLayerClick(e) {
       return;
     }
     case "preheat-timer": {
-      const v2 = recipeV2(findRec(s.id));
+      const v2 = cookV2(findRec(s.id));
       addTimer({ recipeId: s.id, key: "preheat", label: `להדליק תנור ${fmtNum(v2.ovenTemp)}°`, minutes: 15, kind: "baking" });
       paint();
       return;
     }
     case "timer-start": {
-      const v2 = recipeV2(findRec(s.id));
+      const v2 = cookV2(findRec(s.id));
       const st = v2.steps.find((x) => x.id === b.dataset.step);
       const tm = st && stepTimerOf(st, v2.type);
       if (!tm) return;
