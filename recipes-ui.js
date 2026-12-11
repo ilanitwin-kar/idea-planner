@@ -7,7 +7,7 @@ import {
   RESULTS, loadHistory, historyOf, addHistory, deleteHistory, dropHistory, latestNote, historySummary, todayIso, fmtDateHe,
   loadFavs, toggleFav, touchRecent, loadRecents, organizeRecipes, stepTimerOf,
 } from "./recipe-model.js";
-import { loadPhotos, savePhotos, deletePhotos, photosCached } from "./recipe-photos.js";
+import { loadPhotos, savePhotos, deletePhotos, photosCached, loadAllPhotos, movePhoto, MAX_GALLERY } from "./recipe-photos.js";
 import { installAudioUnlock, unlockAudio, startRinging, stopRinging } from "./timer-alarm.js";
 import { applyDictationCommands, joinDictation, liveDisplay, DICTATION_COMMANDS } from "./lib/dictation.js";
 
@@ -29,6 +29,8 @@ const ICON = {
   trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10 11v5M14 11v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   star: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
   starOn: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  chevR: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  chevL: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   up: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5a2 2 0 013 3L8 19l-4 1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
@@ -102,6 +104,7 @@ const recipes = () => ctx.getState().recipes ?? [];
 const findRec = (id) => recipes().find((r) => r.id === id) || null;
 
 let listType = "all";
+let listPhotosLoaded = false;
 const RESULT_LABEL = Object.fromEntries(RESULTS.map((r) => [r.id, r.label]));
 function recipeRowHtml(r, prog, favs, hist) {
   const v = recipeV2(r);
@@ -112,8 +115,9 @@ function recipeRowHtml(r, prog, favs, hist) {
     h ? `בוצע ${h.count === 1 ? "פעם אחת" : `${h.count} פעמים`}` : "",
   ].filter(Boolean).join(" · ");
   const inProgress = prog[r.id]?.phase ? '<span class="rv-dot" title="באמצע הכנה"></span>' : "";
+  const thumb = photosCached(r.id)?.gallery?.[0];
   return `<button type="button" class="group-row rv-row" data-rv-open="${esc(r.id)}" role="listitem">
-    <span class="group-row-text"><span class="group-row-title">${esc(r.title)}${inProgress}</span>
+    ${thumb ? `<img class="rv-row-thumb" src="${thumb}" alt="">` : ""}<span class="group-row-text"><span class="group-row-title">${esc(r.title)}${inProgress}</span>
     <span class="group-row-sub">${typeTag(v.type)}${meta ? ` <span>${esc(meta)}</span>` : ""}</span></span>${favs[r.id] ? `<span class="rv-row-star">${ICON.starOn}</span>` : ""}${ICON.chev}</button>`;
 }
 export function renderRecipeList(root, list, { empty, query = "" }) {
@@ -134,6 +138,7 @@ export function renderRecipeList(root, list, { empty, query = "" }) {
   const prog = loadProgress();
   const favs = loadFavs();
   const hist = loadHistory();
+  if (!listPhotosLoaded) { listPhotosLoaded = true; void loadAllPhotos().then(() => ctx.render()); }
   const org = organizeRecipes(list, { query, type: listType, favs, recents: loadRecents(), history: hist });
   const filters = `<div class="segmented rv-filter" role="group" aria-label="סינון">${[["all", "הכל"], ["bake", "אפייה"], ["cook", "בישול"]]
     .map(([k, l]) => `<button type="button" class="${listType === k ? "is-active" : ""}" data-rv-filter="${k}">${l}</button>`).join("")}</div>`;
@@ -178,6 +183,7 @@ function paint() {
   layer.className = `rv-layer rv-layer--${screen.name}`;
   layer.innerHTML = fn();
   if (screen.name === "cook") updateTimerDom();
+  if (screen.name === "view") restoreGallery();
 }
 
 /* ============ add sheet ============ */
@@ -295,11 +301,152 @@ function scalerHtml(id, v2) {
     ${!isOne ? '<div class="rv-scaler-foot"><button type="button" class="link-btn" data-act="scale-reset">חזרה לכמות המקורית</button></div>' : ""}
   </section>`;
 }
+/* ---- photo gallery at the top of the recipe page ---- */
+const galIdx = new Map(); // recipe id → currently shown slide
+function heroHtml(id, ph, type) {
+  const g = ph.gallery || [];
+  if (!g.length) {
+    return `<button type="button" class="rv-hero-wrap rv-hero-empty rv-hero-empty--${type}" data-act="gal-add-page" aria-label="הוספת תמונות">${ICON.camera}<span>הוספת תמונות למתכון</span></button>`;
+  }
+  const cur = Math.min(galIdx.get(id) || 0, g.length - 1);
+  return `<div class="rv-gallery" data-gal="${esc(id)}">
+    <div class="rv-gal-track" data-gal-track>
+      ${g.map((src, i) => `<button type="button" class="rv-gal-slide" data-act="gallery-open" data-i="${i}" aria-label="תמונה ${i + 1} מתוך ${g.length}"><img src="${src}" alt="" draggable="false"></button>`).join("")}
+    </div>
+    ${g.length > 1 ? `<div class="rv-gal-dots" aria-hidden="true">${g.map((_, i) => `<span class="${i === cur ? "is-on" : ""}" data-dot="${i}"></span>`).join("")}</div>
+      <span class="rv-gal-count" data-gal-count>${cur + 1}/${g.length}</span>` : ""}
+    <div class="rv-gal-bar">
+      ${cur > 0 ? `<button type="button" class="rv-gal-pill" data-act="gal-main" data-i="${cur}">קבע כראשית</button>` : ""}
+      ${g.length < MAX_GALLERY ? `<label class="rv-gal-pill rv-gal-addbtn">${ICON.camera}<span>הוספה</span><input type="file" accept="image/*" multiple data-gal-add hidden></label>` : ""}
+      <button type="button" class="rv-gal-pill rv-gal-delbtn" data-act="gal-del" data-i="${cur}" aria-label="מחיקת התמונה">${ICON.trash}</button>
+    </div>
+  </div>`;
+}
+function galleryIndexOf(track) {
+  const w = track.clientWidth || 1;
+  return Math.max(0, Math.min(track.children.length - 1, Math.round(Math.abs(track.scrollLeft) / w)));
+}
+document.addEventListener("scroll", (e) => {
+  const track = e.target;
+  if (!track?.dataset || !("galTrack" in track.dataset)) return;
+  const wrap = track.closest("[data-gal]");
+  const i = galleryIndexOf(track);
+  galIdx.set(wrap.dataset.gal, i);
+  wrap.querySelectorAll("[data-dot]").forEach((d) => d.classList.toggle("is-on", Number(d.dataset.dot) === i));
+  const c = wrap.querySelector("[data-gal-count]");
+  if (c) c.textContent = `${i + 1}/${track.children.length}`;
+  clearTimeout(track._t);
+  track._t = setTimeout(() => {
+    // refresh the action buttons (set as main / delete act on the shown photo) without repainting the page
+    if (screen?.name === "view" && screen.id === wrap.dataset.gal) {
+      const fresh = document.createElement("div");
+      fresh.innerHTML = heroHtml(screen.id, photosCached(screen.id) || { gallery: [] }, "cook");
+      const bar = wrap.querySelector(".rv-gal-bar"), nb = fresh.querySelector(".rv-gal-bar");
+      if (bar && nb) bar.replaceWith(nb);
+    }
+  }, 220);
+}, true);
+/** restore the slide after a repaint */
+function restoreGallery() {
+  const wrap = layer?.querySelector("[data-gal]");
+  if (!wrap) return;
+  const track = wrap.querySelector("[data-gal-track]");
+  const i = galIdx.get(wrap.dataset.gal) || 0;
+  if (i && track) track.scrollLeft = (getComputedStyle(track).direction === "rtl" ? -1 : 1) * i * track.clientWidth;
+}
+async function addGalleryPhotos(id, files, inDraft) {
+  const target = inDraft ? draft?.photos : await loadPhotos(id);
+  if (!target) return;
+  const g = [...(target.gallery || [])];
+  let bad = 0;
+  for (const f of [...files].slice(0, Math.max(0, MAX_GALLERY - g.length))) {
+    try { g.push(await downscale(f, 1400, 0.8)); } catch { bad++; }
+  }
+  if (inDraft) { draft.photos = { ...draft.photos, gallery: g, dirty: true }; }
+  else { const ok = await savePhotos(id, { ...target, gallery: g }); if (!ok) ctx.toast("לא הצלחתי לשמור את התמונות."); }
+  if (bad) ctx.toast("לא הצלחתי לקרוא תמונה אחת.");
+}
+async function saveGallery(id, g, inDraft) {
+  if (inDraft) { syncReview(); draft.photos = { ...draft.photos, gallery: g, dirty: true }; return; }
+  const cur = await loadPhotos(id);
+  const ok = await savePhotos(id, { ...cur, gallery: g });
+  if (!ok) ctx.toast("לא הצלחתי לשמור את התמונות.");
+}
+const inReview = () => screen?.name === "review";
+function galleryOf() { return (inReview() ? draft?.photos?.gallery : photosCached(screen?.id)?.gallery) || []; }
+
+/* ---- fullscreen photo viewer (swipe between photos) ---- */
+let pvEl = null;
+function openPhotoViewer(id, list, i, editable) {
+  closePhotoViewer();
+  if (!list.length) return;
+  const st = { i: Math.min(Math.max(i, 0), list.length - 1), list };
+  pvEl = document.createElement("div");
+  pvEl.className = "rv-viewer rv-pviewer";
+  pvEl.setAttribute("dir", "rtl");
+  pvEl.setAttribute("role", "dialog");
+  const draw = () => {
+    pvEl.innerHTML = `<div class="rv-viewer-bar">
+        <button type="button" class="rv-viewer-btn" data-pv="close">${ICON.close}<span>סגירה</span></button>
+        <span class="rv-viewer-count">${st.list.length > 1 ? `${st.i + 1} / ${st.list.length}` : ""}</span>
+        <span class="rv-viewer-spacer"></span>
+      </div>
+      <div class="rv-pv-track" data-pv-track>${st.list.map((src) => `<div class="rv-pv-slide"><img src="${src}" alt="" draggable="false"></div>`).join("")}</div>
+      ${editable ? `<div class="rv-viewer-foot rv-pv-foot">
+        ${st.i > 0 ? `<button type="button" class="rv-viewer-btn" data-pv="main">קבע כראשית</button>` : '<span class="rv-pv-main-lbl">התמונה הראשית</span>'}
+        <button type="button" class="rv-viewer-btn" data-pv="del">${ICON.trash}<span>מחיקה</span></button></div>` : ""}`;
+    const tr = pvEl.querySelector("[data-pv-track]");
+    requestAnimationFrame(() => { tr.scrollLeft = (getComputedStyle(tr).direction === "rtl" ? -1 : 1) * st.i * tr.clientWidth; });
+    tr.addEventListener("scroll", () => {
+      const n = galleryIndexOf(tr);
+      if (n === st.i) return;
+      st.i = n;
+      const c = pvEl.querySelector(".rv-viewer-count");
+      if (c && st.list.length > 1) c.textContent = `${n + 1} / ${st.list.length}`;
+      clearTimeout(tr._t);
+      tr._t = setTimeout(() => { const y = tr.scrollLeft; const keep = st.i; draw(); void y; void keep; }, 260);
+    }, { passive: true });
+  };
+  pvEl.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-pv]")?.dataset.pv;
+    if (a === "close") closePhotoViewer();
+    else if (a === "main" || a === "del") {
+      const idx = st.i;
+      closePhotoViewer();
+      void galleryAction(a === "main" ? "gal-main" : "gal-del", idx, editable === "edit");
+    }
+  });
+  draw();
+  document.body.appendChild(pvEl);
+  void id;
+}
+function closePhotoViewer() { pvEl?.remove(); pvEl = null; }
+
+async function galleryAction(act, i, fromEdit) {
+  const id = fromEdit ? null : screen?.id;
+  const g = [...((fromEdit ? draft?.photos?.gallery : photosCached(screen?.id)?.gallery) || [])];
+  if (i < 0 || i >= g.length) return;
+  if (act === "gal-del") {
+    const yes = await askConfirm({ title: "למחוק את התמונה?", text: "התמונה תוסר מהמתכון. אי אפשר לבטל.", ok: "מחיקה", danger: true });
+    if (!yes) return;
+    g.splice(i, 1);
+  } else if (act === "gal-main") {
+    g.splice(0, 0, ...g.splice(i, 1));
+  } else if (act === "gal-move") {
+    return;
+  }
+  if (!fromEdit) galIdx.set(id, act === "gal-main" ? 0 : Math.min(i, Math.max(0, g.length - 1)));
+  await saveGallery(id, g, fromEdit);
+  paint();
+  restoreGallery();
+  listPhotosLoaded = false;
+}
+
 /** photos live in IndexedDB; loaded after the first paint, then the page repaints */
 function photosFor(id) {
   const ph = photosCached(id);
   if (!ph) void loadPhotos(id).then(() => { if (screen?.name === "view" && screen.id === id) { const y = layer.scrollTop; paint(); layer.scrollTop = y; } });
-  return ph || { source: [], cover: "" };
+  return ph || { source: [], cover: "", gallery: [] };
 }
 function sourceButtonHtml(pages) {
   return `<button type="button" class="rv-source" data-act="source-view" data-i="0">
@@ -355,9 +502,7 @@ function paintView() {
     g.items.push(ing);
   }
   const meta = [v2.ovenTemp ? `תנור ${fmtNum(v2.ovenTemp)}°` : "", v2.steps.length ? `${v2.steps.length} שלבים` : "", sum.count ? `בוצע ${sum.count === 1 ? "פעם אחת" : `${sum.count} פעמים`}` : ""].filter(Boolean).join(" · ");
-  const hero = ph.cover
-    ? `<div class="rv-hero-wrap"><img class="rv-hero" src="${ph.cover}" alt=""></div>`
-    : `<button type="button" class="rv-hero-wrap rv-hero-empty rv-hero-empty--${v2.type}" data-act="edit" aria-label="הוספת תמונה">${ICON.camera}<span>הוספת תמונה למתכון</span></button>`;
+  const hero = heroHtml(rec.id, ph, v2.type);
   const tabs = [["ing", "חומרים"], ["steps", "שלבים"], ["log", sum.count ? `יומן · ${sum.count}` : "יומן"]];
   let content = "";
   if (tab === "ing") {
@@ -604,7 +749,7 @@ async function runParse() {
     openReview({
       ...out, banner: "", transcript: s.kind === "voice" ? data.text || s.text : undefined,
       // keep the photographed pages with the recipe (stored in IndexedDB on save)
-      photos: s.kind === "photo" ? { source: [...s.images], cover: "", loaded: true, dirty: true } : undefined,
+      photos: s.kind === "photo" ? { source: [...s.images], cover: "", gallery: [], loaded: true, dirty: true } : undefined,
     });
   } catch (err) {
     const d = err.data || data;
@@ -630,7 +775,7 @@ const blankStep = () => ({ id: `s_${Date.now().toString(36)}${Math.random().toSt
 
 function openReview(d) {
   const mine = { ...d, v2: JSON.parse(JSON.stringify(d.v2)) };
-  if (!mine.photos) mine.photos = { source: [], cover: "", loaded: !mine.id, dirty: false };
+  if (!mine.photos) mine.photos = { source: [], cover: "", gallery: [], loaded: !mine.id, dirty: false };
   draft = mine;
   show("review");
   if (mine.id && !mine.photos.loaded) {
@@ -674,14 +819,23 @@ function syncReview() {
 }
 function photoBlockHtml(d) {
   const ph = d.photos;
-  const cover = ph.cover || ph.source[0] || "";
-  return `<div class="rv-photo-edit">
-      ${cover ? `<img class="rv-photo-prev" src="${cover}" alt="תמונת המתכון">` : `<div class="rv-photo-empty">${ICON.camera}<span>${ph.loaded ? "אין תמונה" : "טוענת…"}</span></div>`}
-      <div class="rv-photo-actions">
-        <label class="btn btn--secondary btn--sm">${ICON.camera}<span>${ph.cover ? "החלפת תמונה" : "תמונת המתכון"}</span><input type="file" accept="image/*" data-rf-photo hidden></label>
-        ${ph.cover ? '<button type="button" class="btn btn--secondary btn--sm" data-act="photo-remove">הסרת התמונה</button>' : ""}
-      </div>
+  const g = ph.gallery || [];
+  return `<div class="section-label rv-sec">תמונות המתכון <span class="rv-count">${g.length ? g.length : ""}</span></div>
+    <div class="rv-gal-edit">
+      ${g.map((src, i) => `<div class="rv-gal-item ${i === 0 ? "is-main" : ""}">
+          <img src="${src}" alt="תמונה ${i + 1}" data-act="gallery-open" data-i="${i}" data-edit="1">
+          ${i === 0 ? '<span class="rv-gal-main-tag">ראשית</span>' : ""}
+          <div class="rv-gal-tools">
+            ${i > 0 ? `<button type="button" class="icon-btn" data-act="gal-move" data-d="-1" data-i="${i}" aria-label="הזזה">${ICON.chevR}</button><button type="button" class="link-btn" data-act="gal-main" data-i="${i}">קבע כראשית</button>` : ""}
+            ${i < g.length - 1 ? `<button type="button" class="icon-btn" data-act="gal-move" data-d="1" data-i="${i}" aria-label="הזזה">${ICON.chevL}</button>` : ""}
+            <button type="button" class="icon-btn rv-del" data-act="gal-del" data-i="${i}" aria-label="מחיקת תמונה">${ICON.close}</button>
+          </div></div>`).join("")}
+      ${g.length < MAX_GALLERY ? `<div class="rv-gal-add">
+          <label class="btn btn--secondary btn--sm">${ICON.camera}<span>צילום</span><input type="file" accept="image/*" capture="environment" data-rf-photo hidden></label>
+          <label class="btn btn--secondary btn--sm"><span>מהגלריה</span><input type="file" accept="image/*" multiple data-rf-photo hidden></label>
+        </div>` : ""}
     </div>
+    ${!g.length ? `<div class="rv-hint">${ph.loaded ? "אפשר להוסיף כמה תמונות — הראשונה מוצגת כתמונה הראשית." : "טוענת…"}</div>` : ""}
     ${ph.source.length ? `<div class="rv-source-edit">${sourceButtonHtml(ph.source)}<button type="button" class="link-btn link-btn--danger" data-act="source-remove">הסרת תמונות המקור</button></div>` : ""}`;
 }
 function paintReview() {
@@ -1268,6 +1422,28 @@ function onLayerClick(e) {
     }
     case "delete": void confirmDelete(s.id); return;
     case "tab": s.tab = b.dataset.t; paint(); return;
+    case "gal-add-page": {
+      const inp = document.createElement("input");
+      inp.type = "file"; inp.accept = "image/*"; inp.multiple = true;
+      inp.onchange = async () => { if (inp.files?.length) { await addGalleryPhotos(s.id, inp.files, false); paint(); } };
+      inp.click();
+      return;
+    }
+    case "gallery-open": {
+      const edit = !!b.dataset.edit;
+      const list = edit ? (draft?.photos?.gallery || []) : (photosCached(s.id)?.gallery || []);
+      openPhotoViewer(s.id, list, Number(b.dataset.i) || 0, edit ? "edit" : screen?.name === "view" ? "view" : false);
+      return;
+    }
+    case "gal-main": case "gal-del": void galleryAction(act, Number(b.dataset.i), screen?.name === "review"); return;
+    case "gal-move": {
+      const g = [...(draft?.photos?.gallery || [])];
+      const i = Number(b.dataset.i), j = i + Number(b.dataset.d);
+      syncReview();
+      draft.photos = { ...draft.photos, gallery: movePhoto(g, i, j), dirty: true };
+      paint();
+      return;
+    }
     case "fav": { const on = toggleFav(s.id); ctx.toast(on ? "נוסף למועדפים." : "הוסר מהמועדפים."); paint(); return; }
     case "log-add":
       void askHistory({ title: "תיעוד הכנה", text: "מתי הכנת ואיך יצא? אפשר לרשום מה לשפר בפעם הבאה.", ok: "שמירה", cancel: "ביטול" }).then((e) => {
@@ -1318,7 +1494,7 @@ function onLayerClick(e) {
       layer.querySelector(`[data-act="${act}"][data-id="${b.dataset.id}"][data-d="${b.dataset.d}"]`)?.focus({ preventScroll: true });
       return;
     }
-    case "photo-remove": syncReview(); draft.photos = { ...draft.photos, cover: "", dirty: true }; paint(); return;
+    case "photo-remove": syncReview(); draft.photos = { ...draft.photos, cover: "", gallery: [], dirty: true }; paint(); return;
     case "source-remove":
       void askConfirm({ title: "להסיר את תמונות המקור?", text: "המתכון עצמו לא ישתנה. אי אפשר לשחזר את התמונות אחרי השמירה.", ok: "הסרה", danger: true }).then((yes) => {
         if (!yes || !draft) return;
@@ -1470,12 +1646,24 @@ function onLayerInput(e) {
 async function onLayerChange(e) {
   const el = e.target;
   if (!screen) return;
-  if ("rfPhoto" in el.dataset) {
-    const f = el.files?.[0];
+  if ("galAdd" in el.dataset) {
+    const files = [...(el.files || [])];
     el.value = "";
-    if (!f || !draft) return;
+    if (files.length && screen?.name === "view") { await addGalleryPhotos(screen.id, files, false); paint(); }
+    return;
+  }
+  if ("rfPhoto" in el.dataset) {
+    const files = [...(el.files || [])];
+    el.value = "";
+    if (!files.length || !draft) return;
     syncReview();
-    try { draft.photos = { ...draft.photos, cover: await downscale(f, 1200, 0.8), dirty: true }; } catch { ctx.toast("לא הצלחתי לקרוא את התמונה."); }
+    const g = [...(draft.photos.gallery || [])];
+    let bad = 0;
+    for (const f of files.slice(0, Math.max(0, MAX_GALLERY - g.length))) {
+      try { g.push(await downscale(f, 1400, 0.8)); } catch { bad++; }
+    }
+    draft.photos = { ...draft.photos, gallery: g, dirty: true };
+    if (bad) ctx.toast("לא הצלחתי לקרוא תמונה אחת.");
     if (screen?.name === "review") paint();
     return;
   }
