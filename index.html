@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./design-system.css" />
     <link rel="stylesheet" href="./recipes.css" />
+    <link rel="stylesheet" href="./backup.css" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
@@ -41,57 +42,27 @@
 
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <dialog id="eventDialog" class="dialog">
-      <form method="dialog" class="dialog-inner" id="eventForm">
-        <div class="dialog-title" id="eventTitle">עריכת תת־משימה</div>
-        <div class="dialog-text" id="eventMeta"></div>
-        <div class="dialog-grid">
-          <input id="eventStart" class="input" type="datetime-local" />
-          <input id="eventEnd" class="input" type="datetime-local" />
-        </div>
-        <div class="dialog-actions">
-          <label class="checkline">
-            <input id="eventDone" type="checkbox" />
-            בוצע
-          </label>
-          <button id="eventSave" class="btn" type="button">שמירה</button>
-          <button class="btn btn-ghost" value="cancel" type="submit">סגירה</button>
-        </div>
-        <div id="eventHint" class="dialog-hint"></div>
-      </form>
-    </dialog>
-
     <dialog id="settingsDialog" class="dialog">
       <form method="dialog" class="dialog-inner">
         <div class="dialog-title">הגדרות</div>
-        <div class="section">
-          <div class="section-title">לוח שנה</div>
-          <label class="checkline">תצוגת ברירת מחדל:
-            <select id="setDefaultCalMode" class="select">
-              <option value="day">יום</option>
-              <option value="week">שבוע</option>
-              <option value="month">חודש</option>
-            </select>
-          </label>
-        </div>
         <div class="section">
           <div class="section-title">גיבוי לענן</div>
           <p id="cloudBackupNoConfig" class="dialog-hint cloud-backup-no-env hidden">חסרה תצורת Firebase.</p>
           <div id="cloudBackupPanel" class="cloud-backup-panel">
             <p id="cloudBackupUserLine" class="dialog-text dialog-text--tight">—</p>
             <div class="cloud-backup-explain">
-              <p>הענן הוא <strong>תיקייה אחת</strong> באינטרנט. המחשב והנייד לא מעתיקים אחד לשני לבד.</p>
-              <p><strong>שמירה מהמכשיר הזה לענן</strong> — מעתיק הכל מכאן לתיקייה. מה שהיה בתיקייה נמחק. המכשיר השני לא משתנה עד שלוחצים שם «להביא מהענן».</p>
-              <p><strong>להביא מהענן למכשיר הזה</strong> — מעתיק מהתיקייה לכאן. מה שהיה במכשיר הזה נמחק (גם מדידות זמן). אם מדדת במחשב ובנייד בנפרד — אל תלחצי כאן; רשמי דקות ידנית במסך «משימות עם זמן».</p>
+              <p>הענן הוא <strong>תיקייה אחת</strong> באינטרנט. המכשירים לא מעתיקים אחד לשני לבד.</p>
+              <p><strong>שמירה לענן</strong> — מחליפה את הגיבוי שבענן במה שיש במכשיר הזה. הגיבוי הקודם נשמר בענן כנקודת חזרה אחת.</p>
+              <p><strong>להביא מהענן</strong> — מציגה מה בגיבוי ומה ישתנה, שומרת גיבוי של המכשיר הזה, ורק אחרי אישור ממזגת. שום דבר לא נמחק בשקט.</p>
             </div>
             <label class="checkline">
               <input id="cloudAutoBackup" type="checkbox" />
-              שמירה אוטומטית לענן אחרי כל שינוי במכשיר הזה (מחליף את מה שבענן)
+              שמירה אוטומטית לענן אחרי שינויים (מחליפה את הגיבוי שבענן)
             </label>
             <div class="dialog-actions dialog-actions--wrap">
               <button id="cloudSignInBtn" class="btn btn--secondary" type="button">התחברות Google</button>
               <button id="cloudSignOutBtn" class="btn btn-ghost hidden" type="button">התנתקות</button>
-              <button id="cloudBackupNowBtn" class="btn" type="button" disabled>שמירה מהמכשיר הזה לענן</button>
+              <button id="cloudBackupNowBtn" class="btn btn--secondary" type="button" disabled>שמירה מהמכשיר הזה לענן</button>
               <button id="cloudRestoreBtn" class="btn btn-ghost" type="button" disabled>להביא מהענן למכשיר הזה…</button>
             </div>
             <p id="cloudBackupHint" class="dialog-hint"></p>
@@ -112,21 +83,6 @@
           <button id="settingsSave" class="btn" type="button">שמירה</button>
           <button class="btn btn-ghost" value="cancel" type="submit">סגירה</button>
         </div>
-      </form>
-    </dialog>
-
-    <dialog id="exportDialog" class="dialog">
-      <form method="dialog" class="dialog-inner">
-        <div class="dialog-title">ייצוא / שיתוף רעיון</div>
-        <textarea id="exportText" class="textarea" rows="10" readonly></textarea>
-        <div class="dialog-actions">
-          <button id="exportCopy" class="btn btn--secondary" type="button">העתקה</button>
-          <button id="exportWhatsApp" class="btn btn-ghost" type="button">ווטסאפ</button>
-          <button id="exportEmail" class="btn btn-ghost" type="button">מייל</button>
-          <button id="exportPrint" class="btn btn-ghost" type="button">הדפסה</button>
-          <button class="btn btn-ghost" value="cancel" type="submit">סגירה</button>
-        </div>
-        <div id="exportHint" class="dialog-hint"></div>
       </form>
     </dialog>
 
@@ -156,270 +112,6 @@
         </div>
       </div>
     </dialog>
-
-    <dialog id="pantryImportDialog" class="dialog dialog--wide">
-      <div class="dialog-inner">
-        <div class="dialog-title">ייבוא למלאי מקבלה / צילום</div>
-        <p id="pantryImportStatus" class="dialog-hint" aria-live="polite"></p>
-        <input
-          type="file"
-          id="pantryImportFile"
-          class="hidden"
-          accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif"
-        />
-        <div class="pantry-import-toolbar">
-          <button type="button" id="pantryImportPickBtn" class="btn btn--secondary">בחירת קובץ</button>
-          <label class="checkline pantry-import-loc">
-            מיקום ברירת מחדל
-            <select id="pantryImportLoc" class="select">
-              <option value="fridge">מקרר</option>
-              <option value="pantry" selected>מזווה</option>
-              <option value="freezer">מקפיא</option>
-            </select>
-          </label>
-        </div>
-        <div class="pantry-import-table-wrap">
-          <table class="pantry-import-table">
-            <thead>
-              <tr>
-                <th class="pic-col-check">
-                  <input type="checkbox" id="pantryImportAll" checked title="סמן הכל" aria-label="סמן הכל" />
-                </th>
-                <th>מוצר</th>
-                <th class="pic-col-qty">כמות</th>
-              </tr>
-            </thead>
-            <tbody id="pantryImportTbody"></tbody>
-          </table>
-        </div>
-        <details id="pantryImportRawWrap" class="pantry-import-raw-wrap hidden">
-          <summary class="pantry-import-raw-summary">טקסט שחולץ</summary>
-          <pre id="pantryImportRaw" class="pantry-import-raw" dir="auto"></pre>
-        </details>
-        <div class="dialog-actions">
-          <button type="button" id="pantryImportApply" class="btn">הוספה למלאי</button>
-          <button type="button" id="pantryImportCancel" class="btn btn-ghost">סגירה</button>
-        </div>
-      </div>
-    </dialog>
-
-    <dialog id="pantryBarcodeDialog" class="dialog dialog--wide">
-      <div class="dialog-inner">
-        <div class="dialog-title">הוספה לפי ברקוד</div>
-        <div id="pantryBarcodeVideoWrap" class="pantry-bc-video-wrap hidden">
-          <video id="pantryBarcodeVideo" class="pantry-bc-video" playsinline muted></video>
-        </div>
-        <div class="pantry-bc-toolbar">
-          <button type="button" id="pantryBarcodeStartCam" class="btn btn--secondary">הפעלת מצלמה</button>
-          <button type="button" id="pantryBarcodeStopCam" class="btn btn-ghost hidden">עצירת מצלמה</button>
-        </div>
-        <label class="checkline">ברקוד
-          <input
-            id="pantryBarcodeCode"
-            class="input"
-            type="text"
-            inputmode="numeric"
-            autocomplete="off"
-            placeholder="למשל 7290003578061"
-            maxlength="16"
-          />
-        </label>
-        <div class="pantry-bc-row">
-          <button type="button" id="pantryBarcodeLookup" class="btn btn--secondary">חיפוש שם</button>
-        </div>
-        <p id="pantryBarcodeStatus" class="dialog-hint" aria-live="polite"></p>
-        <div id="pantryBarcodeFields" class="pantry-bc-fields">
-          <label class="checkline">שם המוצר
-            <input id="pantryBarcodeName" class="input" type="text" maxlength="120" autocomplete="off" />
-          </label>
-          <label class="checkline">כמות
-            <input
-              id="pantryBarcodeQty"
-              class="input"
-              type="number"
-              min="0"
-              step="any"
-              value="1"
-              inputmode="decimal"
-            />
-          </label>
-          <label class="checkline">מיקום
-            <select id="pantryBarcodeLoc" class="select">
-              <option value="fridge">מקרר</option>
-              <option value="pantry" selected>מזווה</option>
-              <option value="freezer">מקפיא</option>
-            </select>
-          </label>
-        </div>
-        <div class="dialog-actions">
-          <button type="button" id="pantryBarcodeAdd" class="btn">הוספה למלאי</button>
-          <button type="button" id="pantryBarcodeCancel" class="btn btn-ghost">סגירה</button>
-        </div>
-      </div>
-    </dialog>
-
-    <dialog id="pantryEditDialog" class="dialog">
-      <form method="dialog" class="dialog-inner" id="pantryEditForm">
-        <div class="dialog-title">עריכת פריט במלאי</div>
-        <label class="checkline">שם הפריט
-          <input id="pantryEditName" class="input" type="text" maxlength="120" autocomplete="off" />
-        </label>
-        <label class="checkline">מיקום
-          <select id="pantryEditLoc" class="select">
-            <option value="fridge">מקרר</option>
-            <option value="pantry">מזווה</option>
-            <option value="freezer">מקפיא</option>
-          </select>
-        </label>
-        <label class="checkline">כמות במלאי
-          <input id="pantryEditQty" class="input" type="number" min="0" step="any" inputmode="decimal" />
-        </label>
-        <label class="checkline">יחידת מידה
-          <input id="pantryEditUnit" class="input" type="text" maxlength="24" placeholder="יח׳ / ליטר / חבילה…" />
-        </label>
-        <div class="dialog-actions">
-          <button id="pantryEditSave" type="button" class="btn">שמירה</button>
-          <button class="btn btn-ghost" value="cancel" type="submit">ביטול</button>
-        </div>
-      </form>
-    </dialog>
-
-    <main class="layout" id="viewIdeas">
-      <aside class="panel ideas-panel" aria-label="רעיונות">
-        <div class="panel-header">
-          <div class="panel-title">רעיונות</div>
-        </div>
-
-        <div id="homeSummary" class="home-summary" aria-label="סיכום">
-          <div class="hs-title">סיכום</div>
-          <div class="hs-grid">
-            <div class="hs-card">
-              <div class="hs-label">רעיונות</div>
-              <div id="hsIdeas" class="hs-value">0</div>
-            </div>
-            <div class="hs-card">
-              <div class="hs-label">משימות</div>
-              <div id="hsTasks" class="hs-value">0/0</div>
-            </div>
-            <div class="hs-card">
-              <div class="hs-label">היום</div>
-              <div id="hsToday" class="hs-value">0</div>
-            </div>
-            <div class="hs-card">
-              <div class="hs-label">הבא</div>
-              <div id="hsNext" class="hs-value">—</div>
-            </div>
-          </div>
-        </div>
-
-        <form id="addIdeaForm" class="add-row" autocomplete="off">
-          <input
-            id="ideaTitleInput"
-            class="input"
-            type="text"
-            placeholder="רעיון חדש…"
-            maxlength="80"
-            required
-          />
-          <button class="btn" type="submit">הוספה</button>
-        </form>
-
-        <div id="ideasList" class="list" role="list"></div>
-      </aside>
-
-      <section class="panel content-panel" aria-label="פרטי רעיון">
-        <div class="tabs" role="tablist" aria-label="ניווט">
-          <button id="tabIdea" class="tab active" type="button" role="tab" aria-selected="true">רעיון</button>
-          <button id="tabCalendar" class="tab" type="button" role="tab" aria-selected="false">לוח שנה</button>
-          <button id="tabTasks" class="tab" type="button" role="tab" aria-selected="false">רשימת תתי משימות</button>
-        </div>
-
-        <div id="emptyState" class="empty hidden"></div>
-
-        <div id="ideaView" class="hidden" role="tabpanel" aria-label="רעיון">
-          <div class="mobile-header">
-            <button id="mobileBack" class="btn btn-ghost" type="button">חזרה</button>
-            <div class="mobile-title">רעיון</div>
-            <button id="ideaExportBtnMobile" class="btn btn-ghost" type="button">שיתוף</button>
-          </div>
-          <div class="panel-header">
-            <div class="panel-title" id="currentIdeaTitle"></div>
-            <div class="panel-hint" id="currentIdeaMeta"></div>
-            <div class="panel-actions">
-              <button id="ideaExportBtn" class="btn btn-ghost" type="button">ייצוא/שיתוף</button>
-            </div>
-          </div>
-
-          <div class="section">
-            <div class="section-title">אסטרטגיה / תיאור רעיון</div>
-            <textarea
-              id="ideaStrategyInput"
-              class="textarea"
-              placeholder="כתבי כאן את האסטרטגיה, רעיונות, מטרות, מהלכים…"
-              rows="5"
-            ></textarea>
-          </div>
-
-          <form id="addTaskForm" class="add-row" autocomplete="off">
-            <input
-              id="taskTitleInput"
-              class="input"
-              type="text"
-              placeholder="משימה חדשה…"
-              maxlength="120"
-              required
-            />
-            <button class="btn" type="submit">הוספה</button>
-          </form>
-
-          <div id="tasksList" class="list"></div>
-        </div>
-
-        <div id="calendarView" class="hidden" role="tabpanel" aria-label="לוח שנה">
-          <div class="panel-header">
-            <div class="panel-title">לוח שנה</div>
-          </div>
-
-          <div class="calendar-controls">
-            <div class="segmented" role="group" aria-label="תצוגה">
-              <button class="seg active" id="calModeDay" type="button">יום</button>
-              <button class="seg" id="calModeWeek" type="button">שבוע</button>
-              <button class="seg" id="calModeMonth" type="button">חודש</button>
-            </div>
-            <div class="filters" aria-label="סינון">
-              <select id="calFilterIdea" class="select" aria-label="סינון לפי רעיון">
-                <option value="">כל הרעיונות</option>
-              </select>
-              <select id="calFilterTask" class="select" aria-label="סינון לפי משימה">
-                <option value="">כל המשימות</option>
-              </select>
-              <label class="checkline">
-                <input id="calShowDone" type="checkbox" checked />
-                הצג שהושלמו
-              </label>
-            </div>
-            <div class="cal-nav">
-              <button class="btn btn-ghost" id="calPrev" type="button">הקודם</button>
-              <div id="calTitle" class="cal-title"></div>
-              <button class="btn btn-ghost" id="calNext" type="button">הבא</button>
-              <button class="btn btn-ghost" id="calToday" type="button">היום</button>
-            </div>
-          </div>
-
-          <div id="calendarGrid" class="calendar-grid"></div>
-        </div>
-
-        <div id="tasksView" class="hidden" role="tabpanel" aria-label="רשימת תתי משימות">
-          <div class="panel-header">
-            <div class="panel-title">רשימת תתי משימות</div>
-          </div>
-          <div class="section">
-            <input id="tasksSearch" class="input" type="text" placeholder="חיפוש…" />
-          </div>
-          <div id="tasksListAll" class="list"></div>
-        </div>
-      </section>
-    </main>
 
     <section id="viewDailyToday" class="daily-page hidden" aria-label="היום שלי">
       <div class="daily-inner myday">
@@ -463,11 +155,6 @@
         </form>
         <div id="dailyTodayList" class="list daily-list" role="list"></div>
         <div id="dailyTodayProgress" class="daily-progress"></div>
-        <div id="dailyTodayIdeasBlock" class="today-tasks-section">
-          <div class="today-tasks-divider"></div>
-          <div class="today-tasks-title">מהרעיונות להיום</div>
-          <div id="todayTasksIdeasRoot" class="plan-aggregate-root"></div>
-        </div>
         </div>
 
         <div class="section-label">עוד היום</div>
@@ -505,28 +192,6 @@
         </div>
       </form>
     </dialog>
-
-    <section id="viewDailyFuture" class="daily-page hidden" aria-label="בהמשך — מתוך הרעיונות">
-      <div class="daily-inner">
-        <div class="panel-header daily-header">
-          <div class="panel-title">בהמשך — מהרעיונות שנותר לבצע</div>
-          <div class="panel-hint"></div>
-        </div>
-        <div id="dailyFuturePlanRoot" class="plan-aggregate-root"></div>
-        <div id="dailyFutureProgress" class="daily-progress"></div>
-      </div>
-    </section>
-
-    <section id="viewDailyHistory" class="daily-page hidden" aria-label="שבוצע — מתוך הרעיונות">
-      <div class="daily-inner">
-        <div class="panel-header daily-header">
-          <div class="panel-title">שבוצע — מהרעיונות שסימנת</div>
-          <div class="panel-hint"></div>
-        </div>
-        <div id="dailyHistoryPlanRoot" class="plan-aggregate-root"></div>
-        <div id="dailyHistoryProgress" class="daily-progress"></div>
-      </div>
-    </section>
 
     <section id="viewDailyMaster" class="daily-page hidden" aria-label="כל הימים">
       <div class="daily-inner">
@@ -811,7 +476,6 @@
 
         <div class="lunch-tabs" role="tablist" aria-label="תכנון צהריים">
           <button type="button" class="tab lunch-tab active" data-lunch-tab="week" role="tab" aria-selected="true">שבוע</button>
-          <button type="button" class="tab lunch-tab" data-lunch-tab="stock" role="tab" aria-selected="false">מלאי בית</button>
           <button type="button" class="tab lunch-tab" data-lunch-tab="dishes" role="tab" aria-selected="false">מנות שלי</button>
         </div>
 
@@ -825,10 +489,6 @@
             <button type="button" id="lunchWeekNext" class="icon-btn icon-btn--nav" aria-label="שבוע הבא" title="שבוע הבא">‹</button>
           </div>
           <div id="lunchWeekGrid" class="lunch-week-grid"></div>
-        </div>
-
-        <div id="lunchPanelStock" class="lunch-panel hidden" role="tabpanel">
-          <div id="lunchStockRoot" class="lunch-stock-grid"></div>
         </div>
 
         <div id="lunchPanelDishes" class="lunch-panel hidden" role="tabpanel">
@@ -903,71 +563,10 @@
       </div>
     </section>
 
-    <section id="viewPantry" class="daily-page hidden" aria-label="מלאי בית">
-      <div class="daily-inner">
-        <div class="panel-header daily-header">
-          <div class="panel-title">מלאי בית</div>
-        </div>
-        <div class="pantry-toolbar">
-          <div id="pantryFilterBar" class="pantry-filters" role="tablist" aria-label="סינון לפי מיקום"></div>
-          <details class="daily-kebab pantry-filter-kebab" id="pantryStockFilterMenu">
-            <summary class="daily-kebab-summary" aria-label="סינון לפי מלאי וכמות שנותרה">⋮</summary>
-            <div
-              id="pantryStockFilterMenuInner"
-              class="daily-kebab-menu pantry-stock-filter-menu"
-              role="menu"
-            ></div>
-          </details>
-        </div>
-        <div id="pantryFilterHint" class="pantry-filter-hint hidden" aria-live="polite"></div>
-        <form id="pantryAddForm" class="pantry-add-form" autocomplete="off">
-          <div class="pantry-name-field">
-            <input
-              id="pantryNewName"
-              class="input"
-              type="text"
-              maxlength="120"
-              placeholder="שם המוצר…"
-              aria-label="שם המוצר"
-              aria-autocomplete="list"
-              aria-controls="pantryNewNameSuggest"
-              aria-expanded="false"
-            />
-            <div
-              id="pantryNewNameSuggest"
-              class="pantry-suggest"
-              hidden
-              role="listbox"
-              aria-label="מוצרים קיימים במלאי"
-            ></div>
-          </div>
-          <select id="pantryNewLoc" class="select" aria-label="מיקום">
-            <option value="fridge">מקרר</option>
-            <option value="pantry">מזווה</option>
-            <option value="freezer">מקפיא</option>
-          </select>
-          <input id="pantryNewQty" class="input pantry-qty-input" type="number" min="0" step="any" value="1" inputmode="decimal" aria-label="כמות התחלתית" />
-          <input id="pantryNewUnit" class="input pantry-unit-input" type="text" maxlength="24" placeholder="יח׳" aria-label="יחידת מידה" />
-          <button class="btn" type="submit">הוספה</button>
-          <button type="button" id="pantryImportOpenBtn" class="btn btn-ghost">ייבוא מקבלה / צילום</button>
-          <button type="button" id="pantryBarcodeOpenBtn" class="btn btn-ghost">ברקוד מהאריזה</button>
-        </form>
-        <div class="pantry-list-search">
-          <label class="pantry-search-line">
-            <span class="pantry-search-heading">חיפוש ברשימה</span>
-            <input
-              id="pantryListSearch"
-              class="input pantry-list-search-input"
-              type="search"
-              maxlength="120"
-              placeholder="חלק מהשם (אפשר כמה מילים)…"
-              aria-label="חיפוש מוצר ברשימת המלאי"
-              autocomplete="off"
-            />
-          </label>
-        </div>
-        <div id="pantryListRoot" class="pantry-list" role="list"></div>
-        <div id="pantrySummary" class="daily-progress"></div>
+    <section id="viewBackup" class="daily-page hidden" aria-label="גיבוי ושחזור">
+      <div class="daily-inner settings-page backup-page">
+        <div id="backupContent"></div>
+        <input id="backupFileInput" type="file" accept="application/json,.json" hidden />
       </div>
     </section>
 
@@ -976,26 +575,31 @@
         <div class="set-group">
           <div class="set-group-title">חשבון, גיבוי והתראות</div>
           <button id="settingsBtn" class="set-row" type="button">
-            <span class="set-row-main"><span class="set-row-title">הגדרות, התחברות Google וגיבוי</span><span class="set-row-sub">גיבוי לענן, העדפות לוח שנה</span></span>
+            <span class="set-row-main"><span class="set-row-title">הגדרות, התחברות Google וגיבוי</span><span class="set-row-sub">גיבוי לענן והעדפות</span></span>
             <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
           <button id="settingsPushBtn" class="set-row" type="button">
             <span class="set-row-main"><span class="set-row-title">התראות ותזכורות לו״ז</span><span class="set-row-sub">הפעלה וכתובת שרת</span></span>
             <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
-          <button id="exportPdfBtn" class="set-row" type="button" title="כל הרעיונות והיומן היומי">
-            <span class="set-row-main"><span class="set-row-title">ייצוא PDF (מלא)</span><span class="set-row-sub">עותק של כל הנתונים</span></span>
+          <button id="exportPdfBtn" class="set-row" type="button" title="היומן היומי ומדידות הזמן">
+            <span class="set-row-main"><span class="set-row-title">ייצוא PDF (מלא)</span><span class="set-row-sub">יומן ומדידות זמן — לקריאה והדפסה</span></span>
+            <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
+          </button>
+        </div>
+
+        <div class="set-group">
+          <div class="set-group-title">נתונים</div>
+          <button id="backupOpenBtn" class="set-row" type="button">
+            <span class="set-row-main"><span class="set-row-title">גיבוי ושחזור</span><span class="set-row-sub">קובץ גיבוי מלא, שחזור עם תצוגה מקדימה</span></span>
             <svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg>
           </button>
         </div>
 
         <details class="set-legacy">
           <summary>ישן</summary>
-          <p class="set-legacy-hint">חלקים שיוצאו מהתפריט הראשי. הנתונים שלהם נשמרים כאן.</p>
-          <button id="legacyIdeasBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">רעיונות</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
-          <button id="legacyPantryBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">מלאי בית</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
-          <button id="topNavFuture" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">בהמשך — מהרעיונות</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
-          <button id="topNavHistory" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">שבוצע — מהרעיונות</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
+          <p class="set-legacy-hint">הרעיונות ומלאי הבית כבר לא מוצגים באפליקציה, אבל הנתונים שלהם נשארים במכשיר. אפשר לשמור אותם לקובץ.</p>
+          <button id="legacyExportBtn" class="set-row set-row--legacy" type="button"><span class="set-row-main"><span class="set-row-title">ייצוא נתונים ישנים</span><span class="set-row-sub">רעיונות ומלאי בית — קובץ JSON</span></span><svg class="ico ico--chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
         </details>
 
         <div class="set-group set-group--danger">

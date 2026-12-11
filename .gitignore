@@ -8,3 +8,8 @@ server/.env.txt
 server/vapid.json
 server/public
 
+
+# local push-server database (created at runtime by server/db.js)
+server/data.sqlite
+server/data.sqlite-journal
+server/*.sqlite-wal

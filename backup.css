@@ -1,0 +1,36 @@
+/* ============ Stage 4 — backup & restore (design-system tokens) ============ */
+.backup-page{ display: flex; flex-direction: column; gap: var(--sp-3); }
+#backupContent{ display: flex; flex-direction: column; gap: var(--sp-3); }
+#backupContent > .section-label{ margin-top: var(--sp-3); margin-bottom: 0; padding: 0 var(--sp-1); }
+.bk-actions{ display: flex; flex-direction: column; gap: var(--sp-2); }
+.bk-actions .btn{ min-height: 48px; border-radius: 14px; justify-content: center; font-size: var(--fs-sm); }
+.bk-primary{ font-weight: var(--fw-bold); font-size: var(--fs-md) !important; }
+.bk-hint{ margin: 0; padding: 0 var(--sp-1); font-size: var(--fs-xs); line-height: 1.5; color: var(--ink-soft); }
+.bk-list{ background: var(--card); border: 1px solid var(--line-soft); border-radius: var(--r-lg); box-shadow: var(--shadow-card); overflow: hidden; }
+.bk-row{ display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); min-height: 48px; padding: var(--sp-2) var(--sp-4); position: relative; font-size: var(--fs-sm); }
+.bk-row + .bk-row::before, .bk-list > .set-row + .set-row::before{ content: ""; position: absolute; top: 0; inset-inline: var(--sp-4) 0; border-top: 1px solid var(--line-soft); }
+.bk-row-main{ display: flex; flex-direction: column; min-width: 0; }
+.bk-row-title{ font-weight: var(--fw-medium); }
+.bk-row-sub{ font-size: var(--fs-xs); color: var(--ink-soft); }
+.bk-row-val{ font-size: var(--fs-xs); color: var(--ink-soft); text-align: end; }
+.bk-row-actions{ display: inline-flex; gap: var(--sp-3); flex: 0 0 auto; }
+.bk-link{ width: 100%; border: 0; background: transparent; text-align: start; }
+
+/* restore preview dialog */
+.rs{ gap: var(--sp-3); }
+.rs-meta{ display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--ink-soft); }
+.rs-meta > div{ display: flex; gap: var(--sp-2); }
+.rs-meta b{ color: var(--ink); font-weight: var(--fw-medium); }
+.rs-seg{ margin: 0; max-width: none; }
+.rs-list{ background: var(--card); border: 1px solid var(--line-soft); border-radius: var(--r-md); max-height: 38vh; overflow-y: auto; }
+.rs-row{ padding: var(--sp-3) var(--sp-4); display: flex; flex-direction: column; gap: 2px; position: relative; }
+.rs-row + .rs-row::before{ content: ""; position: absolute; top: 0; inset-inline: var(--sp-4) 0; border-top: 1px solid var(--line-soft); }
+.rs-row-head{ display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.rs-row-title{ font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.rs-row-sub{ font-size: var(--fs-xs); color: var(--ink-soft); }
+.rs-row.is-same .rs-row-title{ color: var(--ink-soft); }
+.rs-badge{ font-size: 12px; font-weight: var(--fw-medium); padding: 2px 8px; border-radius: 999px; background: var(--cherry-tint); color: var(--cherry-deep); white-space: nowrap; }
+.rs-badge--muted{ background: var(--fill); color: var(--ink-soft); }
+.rs-warn{ margin: 0; padding: var(--sp-3); border-radius: var(--r-md); background: #FFF6E5; color: #7A5A12; font-size: var(--fs-xs); line-height: 1.5; }
+#restoreDialog .dialog-actions{ flex-direction: column-reverse; gap: var(--sp-2); }
+#restoreDialog .dialog-actions .btn{ width: 100%; min-height: 44px; justify-content: center; }
