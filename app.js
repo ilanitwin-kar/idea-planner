@@ -45,24 +45,10 @@ import {
   setupCloudBackupListeners,
   uploadCloudSnapshot,
   fetchCloudSnapshot,
-  applyCloudSnapshotToLocalStorage,
-  signInCloudWithGoogle,
+    signInCloudWithGoogle,
   signOutCloud,
   getCloudUser,
 } from "./cloud-backup.js";
-import {
-  PANTRY_STORAGE_KEY,
-  PANTRY_LOCATIONS,
-  pantryLocationLabel,
-  loadPantry,
-  addPantryItem,
-  deletePantryItem,
-  updatePantryItem,
-  consumePantry,
-  restockPantry,
-  applyPantryImportRows,
-} from "./pantry.js";
-import { lookupOpenFoodFactsProduct, normalizeBarcodeInput } from "./pantry-barcode.js";
 import {
   HOURLY_SCHEDULE_STORAGE_KEY,
   loadHourlySchedule,
@@ -130,8 +116,6 @@ import {
   stockCategoryLabel,
   addStockCategory,
   addHomeStockItem,
-  removeHomeStockItem,
-  updateHomeStockItem,
   updateDishName,
   updatePlanEntryDish,
   deleteDish,
@@ -164,94 +148,18 @@ import {
   recipeMatchesQuery,
   recipePlainText,
 } from "./lunch-planner.js";
+import { initBackupUi, renderBackupPage, openRestorePreview } from "./backup-ui.js";
+import { saveAutoBackup, normalizeBackup } from "./backup.js";
 import { initRecipesUi, renderRecipeList, openAddSheet, openRecipeView } from "./recipes-ui.js";
 
 const APP_DISPLAY_NAME = "מרכז הרעיונות של אילנית";
 
 const UI_EMPTY = `<div class="empty"></div>`;
 
-const STORAGE_KEY = "idea-planner:v1";
 const CLOUD_DEBOUNCE_MS = 400;
 
 function uid(prefix = "id") {
   return `${prefix}_${Math.random().toString(16).slice(2)}_${Date.now().toString(16)}`;
-}
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ideas: [], selectedIdeaId: null };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return { ideas: [], selectedIdeaId: null };
-    const state = {
-      ideas: Array.isArray(parsed.ideas) ? parsed.ideas : [],
-      selectedIdeaId: typeof parsed.selectedIdeaId === "string" ? parsed.selectedIdeaId : null,
-    };
-    // Migration: scheduledAt -> startsAt/endsAt
-    for (const idea of state.ideas) {
-      if (!idea || typeof idea !== "object") continue;
-      if (!Array.isArray(idea.tasks)) idea.tasks = [];
-      for (const task of idea.tasks) {
-        if (!task || typeof task !== "object") continue;
-        if (!Array.isArray(task.subtasks)) task.subtasks = [];
-        for (const sub of task.subtasks) {
-          if (!sub || typeof sub !== "object") continue;
-          if (!("startsAt" in sub) && "scheduledAt" in sub) {
-            sub.startsAt = sub.scheduledAt ?? null;
-            sub.endsAt = null;
-            delete sub.scheduledAt;
-          } else {
-            if (!("startsAt" in sub)) sub.startsAt = null;
-            if (!("endsAt" in sub)) sub.endsAt = null;
-          }
-        }
-      }
-      if (!("strategy" in idea)) idea.strategy = "";
-    }
-    return state;
-  } catch {
-    return { ideas: [], selectedIdeaId: null };
-  }
-}
-
-function saveState(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-}
-
-function computeIdeaDone(idea) {
-  const tasks = idea.tasks ?? [];
-  if (tasks.length === 0) return false;
-  return tasks.every((t) => computeTaskDone(t));
-}
-
-function computeTaskDone(task) {
-  const subtasks = task.subtasks ?? [];
-  // A task without subtasks is marked done directly via task.done.
-  if (subtasks.length === 0) return !!task.done;
-  return subtasks.every((s) => !!s.done);
-}
-
-function setTaskDone(task, done) {
-  task.subtasks = task.subtasks ?? [];
-  task.done = !!done;
-  for (const sub of task.subtasks) sub.done = !!done;
-}
-
-function setIdeaDone(idea, done) {
-  idea.tasks = idea.tasks ?? [];
-  for (const task of idea.tasks) setTaskDone(task, done);
-}
-
-function countTaskSubtasks(task) {
-  const subtasks = task.subtasks ?? [];
-  const done = subtasks.filter((s) => !!s.done).length;
-  return { total: subtasks.length, done };
-}
-
-function countIdeaTasks(idea) {
-  const tasks = idea.tasks ?? [];
-  const done = tasks.filter((t) => computeTaskDone(t)).length;
-  return { total: tasks.length, done };
 }
 
 function escapeHtml(str) {
@@ -263,75 +171,11 @@ function escapeHtml(str) {
     .replaceAll("'", "&#039;");
 }
 
-function formatPantryQty(n) {
-  const x = Number(n);
-  if (!Number.isFinite(x)) return "0";
-  if (Math.abs(x - Math.round(x)) < 1e-9) return String(Math.round(x));
-  const s = x.toFixed(2).replace(/\.?0+$/, "");
-  return s;
-}
-
-function formatWhen(isoStart, isoEnd) {
-  const s = isoToDate(isoStart);
-  if (!s) return "";
-  const d = s.toLocaleDateString("he-IL", { year: "numeric", month: "2-digit", day: "2-digit" });
-  const t = s.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
-  const e = isoToDate(isoEnd);
-  if (!e) return `${d} ${t}`;
-  const t2 = e.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
-  return `${d} ${t}–${t2}`;
-}
-
-function ideaToExportText(idea) {
-  const lines = [];
-  lines.push(`רעיון: ${idea.title || "ללא שם"}`);
-  if ((idea.strategy || "").trim()) {
-    lines.push("");
-    lines.push("אסטרטגיה:");
-    lines.push(idea.strategy.trim());
-  }
-  lines.push("");
-  lines.push("משימות:");
-  const tasks = idea.tasks ?? [];
-  if (tasks.length === 0) {
-    lines.push("- (אין משימות)");
-    return lines.join("\n");
-  }
-  for (const task of tasks) {
-    const doneTask = computeTaskDone(task) ? "✓" : "☐";
-    const subs = task.subtasks ?? [];
-    lines.push(`${doneTask} ${task.title || "ללא שם"}  (${subs.filter((s) => !!s.done).length}/${subs.length})`);
-    if (subs.length === 0) {
-      lines.push("  - (אין תתי־משימות)");
-      continue;
-    }
-    for (const sub of subs) {
-      const done = sub.done ? "✓" : "☐";
-      const when = formatWhen(sub.startsAt, sub.endsAt);
-      const whenTxt = when ? ` — ${when}` : "";
-      lines.push(`  - ${done} ${sub.title || "ללא שם"}${whenTxt}`);
-    }
-  }
-  return lines.join("\n");
-}
-
-/** טקסט גיבוי מלא ל־PDF: כל הרעיונות + יומן יומי */
-function fullAppToExportPlainText(state, dayJournal) {
+/** טקסט גיבוי מלא ל־PDF: יומן יומי + מדידות זמן */
+function fullAppToExportPlainText(dayJournal) {
   const parts = [];
   parts.push(`נוצר: ${new Date().toLocaleString("he-IL")}`);
   parts.push("");
-  parts.push("————————————————");
-  parts.push("רעיונות ומשימות");
-  parts.push("————————————————");
-  const ideas = state.ideas ?? [];
-  if (ideas.length === 0) {
-    parts.push("(אין רעיונות)");
-  } else {
-    for (const idea of ideas) {
-      parts.push("");
-      parts.push(ideaToExportText(idea));
-    }
-  }
   parts.push("");
   parts.push("————————————————");
   parts.push("יומן יומי (היום שלי)");
@@ -379,61 +223,7 @@ function fullAppToExportPlainText(state, dayJournal) {
       );
     }
   }
-  parts.push("");
-  parts.push("————————————————");
-  parts.push("מלאי בית (מזון)");
-  parts.push("————————————————");
-  const pitems = pantryState.items ?? [];
-  if (pitems.length === 0) {
-    parts.push("(אין פריטים)");
-  } else {
-    const byLoc = [...pitems].sort((a, b) => {
-      const c = String(a.location).localeCompare(String(b.location), "he");
-      if (c !== 0) return c;
-      return a.name.localeCompare(b.name, "he");
-    });
-    for (const it of byLoc) {
-      const loc = pantryLocationLabel(it.location);
-      const q = formatPantryQty(it.quantity);
-      const u = it.unit || "יח׳";
-      const mark = it.quantity <= 0 ? "אזל" : "";
-      parts.push(
-        `- ${it.name} | ${loc} | ${q} ${u}${mark ? ` | ${mark}` : ""}`,
-      );
-    }
-  }
   return parts.join("\n");
-}
-
-function openExportDialog() {
-  const dlg = document.getElementById("exportDialog");
-  const txt = document.getElementById("exportText");
-  const hint = document.getElementById("exportHint");
-  const idea = getSelectedIdea();
-  if (!dlg || !txt || !idea) return;
-  txt.value = ideaToExportText(idea);
-  if (hint) hint.textContent = "";
-  dlg.showModal();
-}
-
-function formatDateTimeValue(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n) => String(n).padStart(2, "0");
-  const yyyy = d.getFullYear();
-  const mm = pad(d.getMonth() + 1);
-  const dd = pad(d.getDate());
-  const hh = pad(d.getHours());
-  const mi = pad(d.getMinutes());
-  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
-}
-
-function fromLocalInputToIso(localValue) {
-  if (!localValue) return null;
-  const d = new Date(localValue);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
 }
 
 function debounce(ms, fn) {
@@ -444,7 +234,6 @@ function debounce(ms, fn) {
   };
 }
 
-let state = loadState();
 
 const SETTINGS_KEY = "idea-planner:settings:v1";
 let settings = loadSettings();
@@ -513,20 +302,6 @@ function scheduleCloudBackupIfEnabled() {
 
 const APP_MODE_KEY = "idea-planner:app-mode:v1";
 
-const APP_MODES = [
-  "ideas",
-  "daily-today",
-  "daily-future",
-  "daily-history",
-  "daily-master",
-  "timing",
-  "pantry",
-  "hourly-schedule",
-  "lunch-planner",
-  "recipes",
-  "settings",
-];
-
 const APP_MODE_ALIASES = {
   "today-tasks": "daily-today",
 };
@@ -543,10 +318,7 @@ function navGroupForMode(mode) {
     case "recipes":
       return "home";
     case "settings":
-    case "ideas":
-    case "pantry":
-    case "daily-future":
-    case "daily-history":
+    case "backup":
       return "settings";
     default:
       return "today";
@@ -560,10 +332,7 @@ function backTargetForMode(mode) {
     case "daily-master":
     case "timing":
       return "daily-today";
-    case "ideas":
-    case "pantry":
-    case "daily-future":
-    case "daily-history":
+    case "backup":
       return "settings";
     default:
       return null;
@@ -617,7 +386,6 @@ function persistDayJournal() {
 }
 
 let timingState = loadTimingState();
-let pantryState = loadPantry();
 let hourlySchedule = loadHourlySchedule();
 /** יום שמוצג בלו״ז */
 let hourlyBrowseDateKey = localDateKey();
@@ -688,7 +456,7 @@ if (migrateAllRecipes(lunchPlanner)) saveLunchPlanner(lunchPlanner);
 let lunchBrowseWeekStart = weekStartKeyFromDateKey(localDateKey());
 
 const LUNCH_PLANNER_TAB_KEY = "idea-planner:lunch-tab:v1";
-const LUNCH_PLANNER_TABS = ["week", "stock", "dishes"];
+const LUNCH_PLANNER_TABS = ["week", "dishes"];
 
 function loadLunchPlannerTab() {
   try {
@@ -894,15 +662,6 @@ function renderRecipeKitchen() {
     btn.classList.toggle("active", Boolean(rec.bakeResult) && btn.getAttribute("data-result") === rec.bakeResult);
   });
 }
-/** סינון מלאי: `all` או מזהה מיקום (fridge / pantry / freezer) */
-let pantryLocFilter = "all";
-/** סינון מצב מלאי: all | in_stock | out | low */
-let pantryStockFilter = "all";
-/** רק פריטים עם כמות שנותרה ≤ N (null = ללא הגבלה) */
-let pantryMaxQtyCap = null;
-/** חיפוש טקסט ברשימת המלאי המוצגת (אחרי סינון מיקום/⋮) */
-let pantryListSearchQuery = "";
-const PANTRY_LOW_THRESHOLD = 1;
 const _calendarTodayInit = localDateKey();
 let lastKnownCalendarDayKey =
   loadPersistedCalendarDay() ?? inferLastKnownCalendarDayFromJournal(dayJournal, _calendarTodayInit);
@@ -985,249 +744,6 @@ function maybeRollDailyJournalAtMidnight() {
   persistLastKnownCalendarDay();
 }
 
-function subtaskLocalDateKey(iso) {
-  const d = isoToDate(iso);
-  return d ? localDateKey(d) : null;
-}
-
-function sortSubtasksByStart(subs) {
-  return [...subs].sort((a, b) => {
-    const ta = isoToDate(a.startsAt)?.getTime() ?? 0;
-    const tb = isoToDate(b.startsAt)?.getTime() ?? 0;
-    return ta - tb;
-  });
-}
-
-function subtaskTimeShort(iso) {
-  const d = isoToDate(iso);
-  if (!d) return "";
-  return d.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
-}
-
-/** תתי־משימות פתוחות לפי תאריך התחלה (מקומי), ועוד קבוצה בלי תאריך */
-function collectOpenSubtasksByDate() {
-  const todayK = localDateKey();
-  /** @type {Map<string, Map<string, { ideaTitle: string, taskTitle: string, subs: any[] }>>} */
-  const byDate = new Map();
-  /** @type {Map<string, { ideaTitle: string, taskTitle: string, subs: any[] }>} */
-  const noDate = new Map();
-
-  for (const idea of state.ideas) {
-    for (const task of idea.tasks ?? []) {
-      for (const sub of task.subtasks ?? []) {
-        if (sub.done) continue;
-        const dk = subtaskLocalDateKey(sub.startsAt);
-        const tkey = `${idea.id}::${task.id}`;
-        const ideaTitle = idea.title || "ללא שם";
-        const taskTitle = task.title || "ללא שם";
-        if (!dk) {
-          if (!noDate.has(tkey)) noDate.set(tkey, { ideaTitle, taskTitle, subs: [] });
-          noDate.get(tkey).subs.push(sub);
-          continue;
-        }
-        if (!byDate.has(dk)) byDate.set(dk, new Map());
-        const tm = byDate.get(dk);
-        if (!tm.has(tkey)) tm.set(tkey, { ideaTitle, taskTitle, subs: [] });
-        tm.get(tkey).subs.push(sub);
-      }
-    }
-  }
-
-  const dateKeys = [...byDate.keys()].sort((a, b) => {
-    const aOver = a < todayK;
-    const bOver = b < todayK;
-    if (aOver !== bOver) return aOver ? -1 : 1;
-    return a.localeCompare(b);
-  });
-
-  const datedSections = dateKeys.map((dk) => ({
-    dateKey: dk,
-    tasks: [...byDate.get(dk).values()].map((x) => ({ ...x, subs: sortSubtasksByStart(x.subs) })),
-  }));
-
-  const noDateTasks = [...noDate.values()].map((x) => ({ ...x, subs: sortSubtasksByStart(x.subs) }));
-
-  return { todayK, datedSections, noDateTasks };
-}
-
-/** תתי־משימות שבוצעו, לפי תאריך התחלה */
-function collectDoneSubtasksByDate() {
-  /** @type {Map<string, Map<string, { ideaTitle: string, taskTitle: string, subs: any[] }>>} */
-  const byDate = new Map();
-  /** @type {Map<string, { ideaTitle: string, taskTitle: string, subs: any[] }>} */
-  const noDate = new Map();
-
-  for (const idea of state.ideas) {
-    for (const task of idea.tasks ?? []) {
-      for (const sub of task.subtasks ?? []) {
-        if (!sub.done) continue;
-        const dk = subtaskLocalDateKey(sub.startsAt);
-        const tkey = `${idea.id}::${task.id}`;
-        const ideaTitle = idea.title || "ללא שם";
-        const taskTitle = task.title || "ללא שם";
-        if (!dk) {
-          if (!noDate.has(tkey)) noDate.set(tkey, { ideaTitle, taskTitle, subs: [] });
-          noDate.get(tkey).subs.push(sub);
-          continue;
-        }
-        if (!byDate.has(dk)) byDate.set(dk, new Map());
-        const tm = byDate.get(dk);
-        if (!tm.has(tkey)) tm.set(tkey, { ideaTitle, taskTitle, subs: [] });
-        tm.get(tkey).subs.push(sub);
-      }
-    }
-  }
-
-  const dateKeys = [...byDate.keys()].sort((a, b) => b.localeCompare(a));
-  const datedSections = dateKeys.map((dk) => ({
-    dateKey: dk,
-    tasks: [...byDate.get(dk).values()].map((x) => ({ ...x, subs: sortSubtasksByStart(x.subs) })),
-  }));
-  const noDateTasks = [...noDate.values()].map((x) => ({ ...x, subs: sortSubtasksByStart(x.subs) }));
-
-  return { datedSections, noDateTasks };
-}
-
-function renderSubtaskCheckboxRow(sub) {
-  const time = subtaskTimeShort(sub.startsAt);
-  const timeHtml = time ? `<span class="plan-sub-time">${escapeHtml(time)}</span>` : "";
-  return `
-    <label class="plan-sub-row">
-      <input class="check" type="checkbox" ${sub.done ? "checked" : ""} data-action="toggle-subtask-from-calendar" data-subtask-id="${escapeHtml(sub.id)}" aria-label="ביצוע תת־משימה" />
-      <span class="plan-sub-text">${escapeHtml(sub.title || "ללא שם")}</span>
-      ${timeHtml}
-    </label>
-  `;
-}
-
-function renderAggregatedPlanSections(container, mode) {
-  if (!container) return 0;
-  container.innerHTML = "";
-
-  if (mode === "future") {
-    const { datedSections, noDateTasks, todayK: tk } = collectOpenSubtasksByDate();
-    let totalOpen = 0;
-    for (const sec of datedSections) for (const t of sec.tasks) totalOpen += t.subs.length;
-    for (const t of noDateTasks) totalOpen += t.subs.length;
-
-    if (datedSections.length === 0 && noDateTasks.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty plan-empty";
-      empty.innerHTML = UI_EMPTY;
-      container.appendChild(empty);
-      return totalOpen;
-    }
-
-    for (const sec of datedSections) {
-      const wrap = document.createElement("section");
-      wrap.className = "plan-date-block";
-      const late = sec.dateKey < tk;
-      wrap.innerHTML = `
-        <div class="plan-date-heading">
-          <span class="plan-date-title">${escapeHtml(formatHebrewDateLabel(sec.dateKey))}</span>
-          ${late ? `<span class="plan-badge-late">באיחור</span>` : ""}
-        </div>
-        <div class="plan-date-body"></div>
-      `;
-      const body = wrap.querySelector(".plan-date-body");
-      for (const task of sec.tasks) {
-        const blk = document.createElement("div");
-        blk.className = "plan-task-block";
-        blk.innerHTML = `
-          <div class="plan-task-head">
-            <span class="plan-task-name">${escapeHtml(task.taskTitle)}</span>
-            <span class="plan-idea-pill">${escapeHtml(task.ideaTitle)}</span>
-          </div>
-          <div class="plan-subs">${task.subs.map((s) => renderSubtaskCheckboxRow(s)).join("")}</div>
-        `;
-        body.appendChild(blk);
-      }
-      container.appendChild(wrap);
-    }
-
-    if (noDateTasks.length > 0) {
-      const wrap = document.createElement("section");
-      wrap.className = "plan-date-block plan-date-block--nodate";
-      wrap.innerHTML = `<div class="plan-date-heading"><span class="plan-date-title">בלי תאריך התחלה</span></div><div class="plan-date-body"></div>`;
-      const body = wrap.querySelector(".plan-date-body");
-      for (const task of noDateTasks) {
-        const blk = document.createElement("div");
-        blk.className = "plan-task-block";
-        blk.innerHTML = `
-          <div class="plan-task-head">
-            <span class="plan-task-name">${escapeHtml(task.taskTitle)}</span>
-            <span class="plan-idea-pill">${escapeHtml(task.ideaTitle)}</span>
-          </div>
-          <div class="plan-subs">${task.subs.map((s) => renderSubtaskCheckboxRow(s)).join("")}</div>
-        `;
-        body.appendChild(blk);
-      }
-      container.appendChild(wrap);
-    }
-    return totalOpen;
-  }
-
-  const { datedSections, noDateTasks } = collectDoneSubtasksByDate();
-  let totalDone = 0;
-  for (const sec of datedSections) for (const t of sec.tasks) totalDone += t.subs.length;
-  for (const t of noDateTasks) totalDone += t.subs.length;
-
-  if (datedSections.length === 0 && noDateTasks.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty plan-empty";
-    empty.innerHTML = UI_EMPTY;
-    container.appendChild(empty);
-    return totalDone;
-  }
-
-  for (const sec of datedSections) {
-    const wrap = document.createElement("section");
-    wrap.className = "plan-date-block";
-    wrap.innerHTML = `
-      <div class="plan-date-heading">
-        <span class="plan-date-title">${escapeHtml(formatHebrewDateLabel(sec.dateKey))}</span>
-      </div>
-      <div class="plan-date-body"></div>
-    `;
-    const body = wrap.querySelector(".plan-date-body");
-    for (const task of sec.tasks) {
-      const blk = document.createElement("div");
-      blk.className = "plan-task-block";
-      blk.innerHTML = `
-        <div class="plan-task-head">
-          <span class="plan-task-name">${escapeHtml(task.taskTitle)}</span>
-          <span class="plan-idea-pill">${escapeHtml(task.ideaTitle)}</span>
-        </div>
-        <div class="plan-subs">${task.subs.map((s) => renderSubtaskCheckboxRow(s)).join("")}</div>
-      `;
-      body.appendChild(blk);
-    }
-    container.appendChild(wrap);
-  }
-
-  if (noDateTasks.length > 0) {
-    const wrap = document.createElement("section");
-    wrap.className = "plan-date-block plan-date-block--nodate";
-    wrap.innerHTML = `<div class="plan-date-heading"><span class="plan-date-title">בוצע בלי תאריך התחלה</span></div><div class="plan-date-body"></div>`;
-    const body = wrap.querySelector(".plan-date-body");
-    for (const task of noDateTasks) {
-      const blk = document.createElement("div");
-      blk.className = "plan-task-block";
-      blk.innerHTML = `
-        <div class="plan-task-head">
-          <span class="plan-task-name">${escapeHtml(task.taskTitle)}</span>
-          <span class="plan-idea-pill">${escapeHtml(task.ideaTitle)}</span>
-        </div>
-        <div class="plan-subs">${task.subs.map((s) => renderSubtaskCheckboxRow(s)).join("")}</div>
-      `;
-      body.appendChild(blk);
-    }
-    container.appendChild(wrap);
-  }
-
-  return totalDone;
-}
-
 function formatHebrewDateShort(dateKey) {
   const [y, m, d] = dateKey.split("-").map(Number);
   const dt = new Date(y, m - 1, d);
@@ -1251,18 +767,12 @@ function screenTitleForMode(mode) {
       return "בית";
     case "settings":
       return "הגדרות";
-    case "ideas":
-      return "רעיונות · ישן";
-    case "pantry":
-      return "מלאי בית · ישן";
+    case "backup":
+      return "גיבוי ושחזור";
     case "daily-master":
       return "יומן הימים";
     case "timing":
       return "מדידת זמן";
-    case "daily-future":
-      return "בהמשך · ישן";
-    case "daily-history":
-      return "שבוצע · ישן";
     default:
       return "היום שלי";
   }
@@ -1303,9 +813,7 @@ function setAppMode(mode) {
   } catch {
     /* ignore */
   }
-  document.body.classList.toggle("app-mode-ideas", mode === "ideas");
   document.body.classList.toggle("app-mode-home", mode === "lunch-planner" || mode === "recipes");
-  if (mode === "ideas" && isMobile()) mobile.screen = "ideas";
   syncAppNavActive();
   syncHeaderScreenTitle();
   syncHomeTabsBar();
@@ -1329,17 +837,14 @@ function syncAppNavActive() {
 }
 
 function updateAppViewsVisibility() {
-  document.getElementById("viewIdeas")?.classList.toggle("hidden", appMode !== "ideas");
   document.getElementById("viewDailyToday")?.classList.toggle("hidden", appMode !== "daily-today");
-  document.getElementById("viewDailyFuture")?.classList.toggle("hidden", appMode !== "daily-future");
-  document.getElementById("viewDailyHistory")?.classList.toggle("hidden", appMode !== "daily-history");
   document.getElementById("viewDailyMaster")?.classList.toggle("hidden", appMode !== "daily-master");
   document.getElementById("viewDailyTiming")?.classList.toggle("hidden", appMode !== "timing");
-  document.getElementById("viewPantry")?.classList.toggle("hidden", appMode !== "pantry");
   document.getElementById("viewHourlySchedule")?.classList.toggle("hidden", appMode !== "hourly-schedule");
   document.getElementById("viewLunchPlanner")?.classList.toggle("hidden", appMode !== "lunch-planner");
   document.getElementById("viewRecipes")?.classList.toggle("hidden", appMode !== "recipes");
   document.getElementById("viewSettings")?.classList.toggle("hidden", appMode !== "settings");
+  document.getElementById("viewBackup")?.classList.toggle("hidden", appMode !== "backup");
   syncHeaderScreenTitle();
   syncHomeTabsBar();
   syncBackButton();
@@ -1619,13 +1124,6 @@ function renderDailyTodayPage() {
   syncDailyTodayFormPlaceSelect(viewKey);
 
   renderMyDayHeader(viewKey, calendarToday, pr);
-
-  const ideasBlock = document.getElementById("dailyTodayIdeasBlock");
-  if (viewKey !== calendarToday) {
-    ideasBlock?.classList.add("hidden");
-  } else {
-    renderTodayIdeasOnDailyPage();
-  }
 }
 
 function shiftHourlyBrowse(deltaDays) {
@@ -2100,7 +1598,7 @@ function setLunchPlannerTab(tab) {
     el.classList.toggle("active", on);
     el.setAttribute("aria-selected", on ? "true" : "false");
   });
-  for (const id of ["Week", "Stock", "Dishes"]) {
+  for (const id of ["Week", "Dishes"]) {
     const key = id.toLowerCase();
     document.getElementById(`lunchPanel${id}`)?.classList.toggle("hidden", lunchPlannerTab !== key);
   }
@@ -2369,19 +1867,6 @@ function saveLunchTextEditDialog() {
   const val = raw.trim();
   if (!val) {
     toast("נא להזין טקסט.");
-    return;
-  }
-  if (kind === "stock") {
-    const line = val.split(/\n/)[0]?.trim() ?? val;
-    const ok = updateHomeStockItem(lunchPlanner, dlg.dataset.stockCat, dlg.dataset.stockItemId, line);
-    if (!ok) {
-      toast("לא נשמר — אולי השם ריק או כבר קיים.");
-      return;
-    }
-    persistLunchPlanner();
-    dlg.close();
-    toast("עודכן.");
-    render();
     return;
   }
   if (kind === "dish") {
@@ -2755,7 +2240,7 @@ function lunchDraftAddPart(dateKey, part) {
   const p = String(part ?? "").trim();
   if (!p) return false;
   const norm = p.toLocaleLowerCase("he");
-  const arr = lunchDayDraftGet(dateKey);
+  const arr = lunchDraftGet(dateKey);
   if (arr.some((x) => x.toLocaleLowerCase("he") === norm)) return false;
   lunchDayDraftParts[dateKey] = [...arr, p];
   return true;
@@ -2829,44 +2314,6 @@ function renderLunchWeekPanel() {
   }
 }
 
-function renderLunchStockPanel() {
-  const root = document.getElementById("lunchStockRoot");
-  if (!root) return;
-  root.innerHTML = "";
-  const newCatWrap = document.createElement("div");
-  newCatWrap.className = "lunch-stock-new-cat-wrap";
-  newCatWrap.innerHTML = `
-    <form class="add-row lunch-stock-new-cat" autocomplete="off">
-      <input class="input" type="text" maxlength="40" placeholder="קטגוריה חדשה…" required />
-      <button class="btn btn--secondary" type="submit">+ קטגוריה</button>
-    </form>`;
-  root.appendChild(newCatWrap);
-  for (const cat of listStockCategories(lunchPlanner)) {
-    const block = document.createElement("div");
-    block.className = "lunch-stock-block";
-    const items = lunchPlanner.homeStock[cat.id] ?? [];
-    block.innerHTML = `
-      <div class="lunch-stock-block-title">${escapeHtml(stockCategoryLabel(lunchPlanner, cat.id))}</div>
-      <ul class="lunch-stock-list">
-        ${items
-          .map(
-            (it) =>
-              `<li><span>${escapeHtml(it.name)}</span><span class="lunch-stock-item-actions">
-              <button type="button" class="btn btn-ghost" data-action="lunch-edit-stock" data-cat="${escapeHtml(cat.id)}" data-item-id="${escapeHtml(it.id)}" data-name="${escapeHtml(it.name)}">עריכה</button>
-              <button type="button" class="btn btn-ghost hourly-edit-delete" data-action="lunch-remove-stock" data-cat="${escapeHtml(cat.id)}" data-item-id="${escapeHtml(it.id)}">×</button>
-              </span></li>`,
-          )
-          .join("")}
-      </ul>
-      <form class="add-row lunch-stock-add" data-stock-cat="${escapeHtml(cat.id)}" autocomplete="off">
-        <input class="input" type="text" maxlength="80" placeholder="הוספה…" required />
-        <button class="btn" type="submit">+</button>
-      </form>
-    `;
-    root.appendChild(block);
-  }
-}
-
 function renderLunchDishesPanel() {
   const list = document.getElementById("lunchDishesList");
   if (!list) return;
@@ -2919,7 +2366,6 @@ function renderRecipesPage() {
 function renderLunchPlannerPage() {
   setLunchPlannerTab(lunchPlannerTab);
   renderLunchWeekPanel();
-  renderLunchStockPanel();
   renderLunchDishesPanel();
 }
 
@@ -2961,79 +2407,6 @@ function addLunchPlanForDay(dateKey, partsRaw) {
   else toast("נשמר.");
   render();
   return true;
-}
-
-function renderDailyFuturePage() {
-  const root = document.getElementById("dailyFuturePlanRoot");
-  const n = renderAggregatedPlanSections(root, "future");
-  const progEl = document.getElementById("dailyFutureProgress");
-  if (progEl) {
-    progEl.textContent = n ? `${n} תתי־משימות נותרו (מתוך הרעיונות)` : "";
-  }
-}
-
-function renderDailyHistoryPage() {
-  const root = document.getElementById("dailyHistoryPlanRoot");
-  const n = renderAggregatedPlanSections(root, "past");
-  const progEl = document.getElementById("dailyHistoryProgress");
-  if (progEl) {
-    progEl.textContent = n ? `${n} תתי־משימות בארכיון` : "";
-  }
-}
-
-function collectSubtasksForToday() {
-  const todayK = localDateKey();
-  /** @type {Map<string, { ideaTitle: string, taskTitle: string, subs: any[] }>} */
-  const byTask = new Map();
-  for (const idea of state.ideas) {
-    for (const task of idea.tasks ?? []) {
-      for (const sub of task.subtasks ?? []) {
-        const dk = subtaskLocalDateKey(sub.startsAt);
-        if (dk !== todayK) continue;
-        const tkey = `${idea.id}::${task.id}`;
-        if (!byTask.has(tkey))
-          byTask.set(tkey, { ideaTitle: idea.title || "ללא שם", taskTitle: task.title || "ללא שם", subs: [] });
-        byTask.get(tkey).subs.push(sub);
-      }
-    }
-  }
-  const tasks = [...byTask.values()];
-  tasks.sort((a, b) => a.taskTitle.localeCompare(b.taskTitle));
-  for (const t of tasks) t.subs = sortSubtasksByStart(t.subs);
-  return { todayK, tasks };
-}
-
-function renderTodayIdeasOnDailyPage() {
-  const ideasBlock = document.getElementById("dailyTodayIdeasBlock");
-  const ideasRoot = document.getElementById("todayTasksIdeasRoot");
-  if (!ideasRoot) return;
-  ideasRoot.innerHTML = "";
-  const { tasks } = collectSubtasksForToday();
-  const openTasks = tasks
-    .map((t) => ({ ...t, subs: (t.subs ?? []).filter((s) => !s.done) }))
-    .filter((t) => t.subs.length > 0);
-  if (openTasks.length === 0) {
-    ideasBlock?.classList.add("hidden");
-    return;
-  }
-  ideasBlock?.classList.remove("hidden");
-  const wrap = document.createElement("section");
-  wrap.className = "plan-date-block";
-  wrap.innerHTML = `<div class="plan-date-body"></div>`;
-  const body = wrap.querySelector(".plan-date-body");
-  for (const task of openTasks) {
-    const blk = document.createElement("div");
-    blk.className = "plan-task-block";
-    blk.innerHTML = `
-      <div class="plan-task-head">
-        <span class="plan-task-name">${escapeHtml(task.taskTitle)}</span>
-        <span class="plan-idea-pill">${escapeHtml(task.ideaTitle)}</span>
-      </div>
-      <div class="plan-subs">${task.subs.map((s) => renderSubtaskCheckboxRow(s)).join("")}</div>
-    `;
-    body.appendChild(blk);
-  }
-  ideasRoot.appendChild(wrap);
 }
 
 function formatShortHebrewDate(dateKey) {
@@ -3478,310 +2851,6 @@ function renderDailyTimingPage() {
   ensureDailyTimerTick();
 }
 
-/**
- * סינון מלאי לפי מיקום, מצב מלאי ותקרת כמות.
- * `overrides` — אופציונלי להחלפת הערכים הגלובליים (לספירות בתפריט / בשבבים).
- */
-function filterPantryItemsCombined(items, overrides = {}) {
-  const loc = overrides.location ?? pantryLocFilter;
-  const stock = overrides.stock ?? pantryStockFilter;
-  const maxCap = "maxCap" in overrides ? overrides.maxCap : pantryMaxQtyCap;
-
-  let list = items.filter((it) => loc === "all" || it.location === loc);
-  if (stock === "in_stock") list = list.filter((it) => it.quantity > 0);
-  else if (stock === "out") list = list.filter((it) => it.quantity <= 0);
-  else if (stock === "low") {
-    list = list.filter(
-      (it) => it.quantity > 0 && it.quantity <= PANTRY_LOW_THRESHOLD,
-    );
-  }
-  if (maxCap != null && Number.isFinite(maxCap)) {
-    list = list.filter((it) => it.quantity <= maxCap);
-  }
-  return list;
-}
-
-function filterPantryItemsByStock(items) {
-  return filterPantryItemsCombined(items);
-}
-
-/** רווח אחרי מילה או לפחות 3 תווים — לפני כן לא מציגים רשימה (פחות רעש) */
-function shouldShowPantryNameSuggest(raw) {
-  const t = String(raw ?? "").trim();
-  if (t.length < 2) return false;
-  if (/\s/.test(raw)) return true;
-  return t.length >= 3;
-}
-
-function collectPantrySuggestMatches(query) {
-  const raw = String(query ?? "");
-  if (!shouldShowPantryNameSuggest(raw)) return [];
-  const tokens = raw.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return [];
-  const list = pantryState.items.filter((it) => {
-    const n = String(it.name ?? "").toLowerCase();
-    return tokens.every((t) => n.includes(t));
-  });
-  const qflat = tokens.join(" ");
-  list.sort((a, b) => {
-    const an = a.name.toLowerCase();
-    const bn = b.name.toLowerCase();
-    const ae = an === qflat ? 0 : an.startsWith(qflat) ? 1 : 2;
-    const be = bn === qflat ? 0 : bn.startsWith(qflat) ? 1 : 2;
-    if (ae !== be) return ae - be;
-    return a.name.localeCompare(b.name, "he");
-  });
-  return list.slice(0, 12);
-}
-
-function syncPantryNameSuggest() {
-  const inp = document.getElementById("pantryNewName");
-  const box = document.getElementById("pantryNewNameSuggest");
-  if (!inp || !box) return;
-  const matches = collectPantrySuggestMatches(inp.value);
-  if (matches.length === 0) {
-    box.hidden = true;
-    box.innerHTML = "";
-    inp.setAttribute("aria-expanded", "false");
-    return;
-  }
-  box.hidden = false;
-  inp.setAttribute("aria-expanded", "true");
-  box.innerHTML = matches
-    .map(
-      (it) =>
-        `<button type="button" class="pantry-suggest-item" role="option" data-pantry-suggest-id="${escapeHtml(it.id)}"><span class="pantry-suggest-name">${escapeHtml(it.name)}</span><span class="pantry-loc-pill pantry-suggest-loc">${escapeHtml(pantryLocationLabel(it.location))}</span></button>`,
-    )
-    .join("");
-}
-
-function wirePantryNameSuggest() {
-  const inp = document.getElementById("pantryNewName");
-  const box = document.getElementById("pantryNewNameSuggest");
-  if (!inp || !box) return;
-
-  let hideTimer = 0;
-  const hideSoon = () => {
-    window.clearTimeout(hideTimer);
-    hideTimer = window.setTimeout(() => {
-      box.hidden = true;
-      inp.setAttribute("aria-expanded", "false");
-    }, 180);
-  };
-
-  inp.addEventListener("input", () => {
-    window.clearTimeout(hideTimer);
-    syncPantryNameSuggest();
-  });
-  inp.addEventListener("focus", () => syncPantryNameSuggest());
-  inp.addEventListener("blur", hideSoon);
-  inp.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      window.clearTimeout(hideTimer);
-      box.hidden = true;
-      inp.setAttribute("aria-expanded", "false");
-    }
-  });
-
-  box.addEventListener("mousedown", (e) => {
-    e.preventDefault();
-  });
-  box.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-pantry-suggest-id]");
-    if (!(btn instanceof HTMLElement)) return;
-    const id = btn.getAttribute("data-pantry-suggest-id");
-    if (!id) return;
-    window.clearTimeout(hideTimer);
-    inp.value = "";
-    box.hidden = true;
-    box.innerHTML = "";
-    inp.setAttribute("aria-expanded", "false");
-    openPantryEditDialog(id);
-  });
-}
-
-function openPantryEditDialog(itemId) {
-  const it = pantryState.items.find((x) => x.id === itemId);
-  if (!it) return;
-  const dlg = document.getElementById("pantryEditDialog");
-  const n = document.getElementById("pantryEditName");
-  const l = document.getElementById("pantryEditLoc");
-  const q = document.getElementById("pantryEditQty");
-  const u = document.getElementById("pantryEditUnit");
-  if (!dlg || !n || !l || !q || !u) return;
-  n.value = it.name;
-  l.value = it.location;
-  q.value = String(it.quantity);
-  u.value = it.unit || "יח׳";
-  dlg.dataset.itemId = itemId;
-  dlg.showModal();
-  queueMicrotask(() => {
-    document.getElementById(`pantry-item-${itemId}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    n.focus();
-  });
-}
-
-function renderPantryPage() {
-  const bar = document.getElementById("pantryFilterBar");
-  const root = document.getElementById("pantryListRoot");
-  const sum = document.getElementById("pantrySummary");
-  const menuInner = document.getElementById("pantryStockFilterMenuInner");
-  const hintEl = document.getElementById("pantryFilterHint");
-  if (!bar || !root) return;
-
-  bar.innerHTML = "";
-  const mkChip = (filterId, label) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = `pantry-chip ${pantryLocFilter === filterId ? "active" : ""}`;
-    b.setAttribute("data-pantry-filter", filterId);
-    b.setAttribute("role", "tab");
-    b.setAttribute("aria-selected", pantryLocFilter === filterId ? "true" : "false");
-    const cnt = filterPantryItemsCombined(pantryState.items, { location: filterId }).length;
-    b.textContent = `${label} (${cnt})`;
-    b.setAttribute("aria-label", `${label}, ${cnt} פריטים לפי סינון המלאי והכמות (⋮)`);
-    bar.appendChild(b);
-  };
-  mkChip("all", "הכל");
-  for (const loc of PANTRY_LOCATIONS) {
-    mkChip(loc.id, loc.label);
-  }
-
-  if (menuInner) {
-    const stockOpts = [
-      ["all", "כל הפריטים"],
-      ["in_stock", "רק עם מלאי"],
-      ["out", "רק שאזלו"],
-      ["low", `מלאי נמוך (עד ${PANTRY_LOW_THRESHOLD} יח׳)`],
-    ];
-    const capOpts = [
-      [null, "כל הכמויות (ללא הגבלה)"],
-      [1, "עד יחידה אחת שנותרה"],
-      [2, "עד 2 יחידות שנותרו"],
-      [3, "עד 3 יחידות"],
-      [5, "עד 5 יחידות"],
-      [10, "עד 10 יחידות"],
-    ];
-    menuInner.innerHTML = `
-      <div class="pantry-menu-heading">מצב מלאי</div>
-      ${stockOpts
-        .map(([id, label]) => {
-          const cnt = filterPantryItemsCombined(pantryState.items, { stock: id }).length;
-          const text = `${label} (${cnt})`;
-          return `<button type="button" class="daily-kebab-item ${pantryStockFilter === id ? "is-active" : ""}" role="menuitem" data-action="pantry-stock-filter" data-filter="${id}">${escapeHtml(text)}</button>`;
-        })
-        .join("")}
-      <div class="pantry-menu-heading">לפי כמות שנותרה (מקסימום)</div>
-      ${capOpts
-        .map(([cap, label]) => {
-          const c = cap == null ? "none" : String(cap);
-          const active = cap == null ? pantryMaxQtyCap == null : pantryMaxQtyCap === cap;
-          const cnt = filterPantryItemsCombined(pantryState.items, {
-            maxCap: cap == null ? null : cap,
-          }).length;
-          const text = `${label} (${cnt})`;
-          return `<button type="button" class="daily-kebab-item ${active ? "is-active" : ""}" role="menuitem" data-action="pantry-max-cap" data-cap="${c}">${escapeHtml(text)}</button>`;
-        })
-        .join("")}
-    `;
-  }
-
-  const filtered = filterPantryItemsByStock(pantryState.items);
-  const searchRaw = pantryListSearchQuery.trim().toLowerCase();
-  const searchTokens = searchRaw.split(/\s+/).filter(Boolean);
-  const displayed =
-    searchTokens.length === 0
-      ? filtered
-      : filtered.filter((it) => {
-          const n = String(it.name ?? "").toLowerCase();
-          return searchTokens.every((t) => n.includes(t));
-        });
-  displayed.sort((a, b) => a.name.localeCompare(b.name, "he"));
-
-  if (hintEl) {
-    const parts = [];
-    if (pantryStockFilter !== "all") {
-      const labels = {
-        in_stock: "רק עם מלאי",
-        out: "רק שאזלו",
-        low: `מלאי נמוך (עד ${PANTRY_LOW_THRESHOLD} יח׳)`,
-      };
-      parts.push(labels[pantryStockFilter] ?? pantryStockFilter);
-    }
-    if (pantryMaxQtyCap != null) parts.push(`נותרו עד ${pantryMaxQtyCap} יח׳`);
-    hintEl.textContent = parts.length ? `סינון פעיל: ${parts.join(" · ")}` : "";
-    hintEl.classList.toggle("hidden", parts.length === 0);
-  }
-
-  root.innerHTML = "";
-  const anyItems = pantryState.items.length > 0;
-  const filtersOn =
-    pantryLocFilter !== "all" ||
-    pantryStockFilter !== "all" ||
-    pantryMaxQtyCap != null;
-  const searchOn = searchTokens.length > 0;
-  if (filtered.length === 0) {
-    const div = document.createElement("div");
-    div.className = "empty";
-    if (!anyItems) {
-      div.innerHTML = UI_EMPTY;
-    } else if (filtersOn) {
-      div.innerHTML = UI_EMPTY;
-    } else {
-      div.innerHTML = UI_EMPTY;
-    }
-    root.appendChild(div);
-  } else if (displayed.length === 0) {
-    const div = document.createElement("div");
-    div.className = "empty";
-    div.innerHTML = UI_EMPTY;
-    root.appendChild(div);
-  } else {
-    for (const it of displayed) {
-      const row = document.createElement("article");
-      row.id = `pantry-item-${it.id}`;
-      row.className = `pantry-row ${it.quantity <= 0 ? "pantry-row--empty" : ""}`;
-      row.setAttribute("role", "listitem");
-      const locLabel = pantryLocationLabel(it.location);
-      const qStr = formatPantryQty(it.quantity);
-      const unitEsc = escapeHtml(it.unit || "יח׳");
-      const lowBadge =
-        it.quantity > 0 && it.quantity <= PANTRY_LOW_THRESHOLD
-          ? '<span class="pantry-badge-out" style="background:#fff8e1;color:#b28704;border:1px solid rgba(180,150,4,0.35)">מעט נשאר</span>'
-          : "";
-      row.innerHTML = `
-        <div class="pantry-row-main">
-          <div class="pantry-row-title">${escapeHtml(it.name)}</div>
-          <div class="pantry-row-meta">
-            <span class="pantry-loc-pill">${escapeHtml(locLabel)}</span>
-            ${it.quantity <= 0 ? '<span class="pantry-badge-out">אזל — לקנות</span>' : lowBadge}
-          </div>
-        </div>
-        <div class="pantry-row-actions">
-          <div class="pantry-qty-big">${qStr} <span style="font-size:0.65em;font-weight:600;color:var(--muted2)">${unitEsc}</span></div>
-          <div class="pantry-btn-row">
-            <button type="button" class="pantry-act pantry-act--primary" data-action="pantry-consume" data-item-id="${escapeHtml(it.id)}">השתמשתי (−1)</button>
-            <button type="button" class="pantry-act" data-action="pantry-restock" data-item-id="${escapeHtml(it.id)}">+1</button>
-            <button type="button" class="pantry-act" data-action="pantry-edit" data-item-id="${escapeHtml(it.id)}">עריכה</button>
-            <button type="button" class="pantry-act pantry-act--danger" data-action="pantry-delete" data-item-id="${escapeHtml(it.id)}">מחיקה</button>
-          </div>
-        </div>
-      `;
-      root.appendChild(row);
-    }
-  }
-
-  if (sum) {
-    const total = displayed.length;
-    const out = displayed.filter((x) => x.quantity <= 0).length;
-    const low = displayed.filter(
-      (x) => x.quantity > 0 && x.quantity <= PANTRY_LOW_THRESHOLD,
-    ).length;
-    const searchBit = searchOn ? " וחיפוש" : "";
-    sum.textContent = `סה״כ ${total} פריטים בתצוגה (לפי הסינון${searchBit}) • ${out} אזלו • ${low} במלאי נמוך (עד ${PANTRY_LOW_THRESHOLD} יח׳)`;
-  }
-}
-
 function openDailyMasterPdfExport() {
   const rows = getAllDayJournalItemsChronological();
   if (rows.length === 0) {
@@ -3842,72 +2911,7 @@ function openDailyMasterPdfExport() {
 
 const els = {
   resetBtn: document.getElementById("resetBtn"),
-  addIdeaForm: document.getElementById("addIdeaForm"),
-  ideaTitleInput: document.getElementById("ideaTitleInput"),
-  ideasList: document.getElementById("ideasList"),
-  tabIdea: document.getElementById("tabIdea"),
-  tabCalendar: document.getElementById("tabCalendar"),
-  tabTasks: document.getElementById("tabTasks"),
-  emptyState: document.getElementById("emptyState"),
-  ideaView: document.getElementById("ideaView"),
-  calendarView: document.getElementById("calendarView"),
-  tasksView: document.getElementById("tasksView"),
-  currentIdeaTitle: document.getElementById("currentIdeaTitle"),
-  currentIdeaMeta: document.getElementById("currentIdeaMeta"),
-  ideaStrategyInput: document.getElementById("ideaStrategyInput"),
-  addTaskForm: document.getElementById("addTaskForm"),
-  taskTitleInput: document.getElementById("taskTitleInput"),
-  tasksList: document.getElementById("tasksList"),
-
-  calModeDay: document.getElementById("calModeDay"),
-  calModeWeek: document.getElementById("calModeWeek"),
-  calModeMonth: document.getElementById("calModeMonth"),
-  calPrev: document.getElementById("calPrev"),
-  calNext: document.getElementById("calNext"),
-  calToday: document.getElementById("calToday"),
-  calTitle: document.getElementById("calTitle"),
-  calendarGrid: document.getElementById("calendarGrid"),
-
-  tasksSearch: document.getElementById("tasksSearch"),
-  tasksListAll: document.getElementById("tasksListAll"),
-
-  hsIdeas: document.getElementById("hsIdeas"),
-  hsTasks: document.getElementById("hsTasks"),
-  hsToday: document.getElementById("hsToday"),
-  hsNext: document.getElementById("hsNext"),
 };
-
-let ui = {
-  tab: "idea", // idea | calendar | tasks
-  calMode: settings.defaultCalMode, // day | week | month
-  calAnchorIso: new Date().toISOString(),
-  calFilterIdeaId: "",
-  calFilterTaskId: "",
-  calShowDone: true,
-};
-
-let mobile = {
-  screen: "ideas", // ideas | detail
-};
-
-function isMobile() {
-  return window.matchMedia?.("(max-width: 920px)")?.matches ?? false;
-}
-
-function applyMobileLayout() {
-  if (!isMobile()) {
-    document.body.classList.remove("m-ideas", "m-detail");
-    return;
-  }
-  if (appMode !== "ideas") {
-    document.body.classList.remove("m-ideas", "m-detail");
-    return;
-  }
-  document.body.classList.toggle("m-ideas", mobile.screen === "ideas");
-  document.body.classList.toggle("m-detail", mobile.screen === "detail");
-}
-
-let dragSubtaskId = null;
 
 function toast(msg, { durationMs = 3500 } = {}) {
   const el = document.getElementById("toast");
@@ -3918,925 +2922,20 @@ function toast(msg, { durationMs = 3500 } = {}) {
   toast._t = setTimeout(() => el.classList.add("hidden"), durationMs);
 }
 
-function findSubtaskById(subtaskId) {
-  for (const idea of state.ideas) {
-    for (const task of idea.tasks ?? []) {
-      const sub = (task.subtasks ?? []).find((s) => s.id === subtaskId);
-      if (sub) return { idea, task, sub };
-    }
-  }
-  return null;
-}
-
-function shiftIsoToDateKeepingTime(iso, targetDate) {
-  const d = isoToDate(iso);
-  if (!d) return iso;
-  const x = new Date(targetDate);
-  x.setHours(d.getHours(), d.getMinutes(), 0, 0);
-  return x.toISOString();
-}
-
-function getSelectedIdea() {
-  return state.ideas.find((i) => i.id === state.selectedIdeaId) ?? null;
-}
-
-function ensureSelection() {
-  if (state.selectedIdeaId && getSelectedIdea()) return;
-  state.selectedIdeaId = state.ideas[0]?.id ?? null;
-}
-
 function persistAndRender() {
-  ensureSelection();
-  saveState(state);
   render();
   scheduleCloudBackupIfEnabled();
 }
 
-function startOfDay(d) {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-}
-
-function computeHomeSummary() {
-  const ideasCount = state.ideas.length;
-  let tasksTotal = 0;
-  let tasksDone = 0;
-  for (const idea of state.ideas) {
-    const tasks = idea.tasks ?? [];
-    tasksTotal += tasks.length;
-    tasksDone += tasks.filter((t) => computeTaskDone(t)).length;
-  }
-
-  const now = new Date();
-  const today = startOfDay(now);
-  const tomorrow = addDays(today, 1);
-  const allSubs = collectAllSubtasks().filter((x) => isoToDate(x.startsAt));
-
-  const dueToday = allSubs.filter((x) => {
-    const d = new Date(x.startsAt);
-    return d >= today && d < tomorrow;
-  }).length;
-
-  const next = allSubs
-    .filter((x) => !x.done && new Date(x.startsAt) >= now)
-    .sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt))[0];
-
-  const nextText = next
-    ? `${new Date(next.startsAt).toLocaleDateString("he-IL", { day: "2-digit", month: "2-digit" })} ${new Date(next.startsAt).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" })}`
-    : "—";
-
-  return { ideasCount, tasksDone, tasksTotal, dueToday, nextText };
-}
-function addDays(d, n) {
-  const x = new Date(d);
-  x.setDate(x.getDate() + n);
-  return x;
-}
-function sameDay(a, b) {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-}
 function isoToDate(iso) {
   if (!iso) return null;
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function collectAllSubtasks() {
-  const items = [];
-  for (const idea of state.ideas) {
-    for (const task of idea.tasks ?? []) {
-      for (const sub of task.subtasks ?? []) {
-        items.push({
-          ideaId: idea.id,
-          ideaTitle: idea.title || "ללא שם",
-          taskId: task.id,
-          taskTitle: task.title || "ללא שם",
-          subtaskId: sub.id,
-          subtaskTitle: sub.title || "ללא שם",
-          done: !!sub.done,
-          startsAt: sub.startsAt ?? null,
-          endsAt: sub.endsAt ?? null,
-        });
-      }
-    }
-  }
-  return items;
-}
-
-function filteredSubtasks() {
-  const all = collectAllSubtasks().filter((x) => isoToDate(x.startsAt));
-  return all.filter((x) => {
-    if (!ui.calShowDone && x.done) return false;
-    if (ui.calFilterIdeaId && x.ideaId !== ui.calFilterIdeaId) return false;
-    if (ui.calFilterTaskId && x.taskId !== ui.calFilterTaskId) return false;
-    return true;
-  });
-}
-
 function formatHebrewDayTitle(d) {
   return d.toLocaleDateString("he-IL", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
 }
-function formatHebrewMonthTitle(d) {
-  return d.toLocaleDateString("he-IL", { year: "numeric", month: "long" });
-}
-
-function renderCalendarItem(it, opts = {}) {
-  const compact = !!opts.compact;
-  const starts = new Date(it.startsAt);
-  const ends = isoToDate(it.endsAt);
-  const time = starts.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
-  const time2 = ends ? ends.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }) : null;
-  const when = time2 ? `${time}–${time2}` : time;
-
-  const el = document.createElement("div");
-  el.className = "cal-item";
-  el.setAttribute("draggable", "true");
-  el.setAttribute("data-subtask-id", it.subtaskId);
-  el.innerHTML = `
-    <div class="cal-item-top">
-      <div class="cal-item-title">${escapeHtml(it.subtaskTitle)}</div>
-      <div class="cal-item-actions">
-        <div class="pill">${escapeHtml(when)}</div>
-        <input class="cal-checkbox" type="checkbox" ${it.done ? "checked" : ""} data-action="toggle-subtask-from-calendar" data-subtask-id="${it.subtaskId}" aria-label="סימון תת־משימה" />
-      </div>
-    </div>
-    ${compact ? "" : `<div class="cal-item-meta">רעיון: ${escapeHtml(it.ideaTitle)} • משימה: ${escapeHtml(it.taskTitle)}</div>`}
-  `;
-
-  el.addEventListener("dragstart", () => {
-    dragSubtaskId = it.subtaskId;
-  });
-  el.addEventListener("click", (e) => {
-    if (e.target?.closest?.('input[type="checkbox"]')) return;
-    openEventDialog(it.subtaskId);
-  });
-  return el;
-}
-
-function renderCalendar() {
-  const anchor = isoToDate(ui.calAnchorIso) ?? new Date();
-  const mode = ui.calMode;
-  const now = new Date();
-  els.calendarGrid.innerHTML = "";
-
-  const all = filteredSubtasks();
-  all.sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
-
-  const setModeButtons = () => {
-    const map = { day: els.calModeDay, week: els.calModeWeek, month: els.calModeMonth };
-    for (const [k, el] of Object.entries(map)) el.classList.toggle("active", k === ui.calMode);
-  };
-  setModeButtons();
-
-  if (mode === "day") {
-    const day = startOfDay(anchor);
-    els.calTitle.textContent = formatHebrewDayTitle(day);
-    const list = document.createElement("div");
-    list.className = "cal-list";
-    const items = all.filter((x) => sameDay(startOfDay(new Date(x.startsAt)), day));
-    if (items.length === 0) {
-      list.innerHTML = UI_EMPTY;
-    } else {
-      for (const it of items) list.appendChild(renderCalendarItem(it));
-    }
-    els.calendarGrid.appendChild(list);
-    return;
-  }
-
-  if (mode === "week") {
-    const day = startOfDay(anchor);
-    const start = addDays(day, -day.getDay()); // שבוע מתחיל ביום א׳
-    const end = addDays(start, 7);
-    els.calTitle.textContent = `${formatHebrewDayTitle(start)} — ${formatHebrewDayTitle(addDays(end, -1))}`;
-    const list = document.createElement("div");
-    list.className = "cal-list";
-    const items = all.filter((x) => {
-      const d = new Date(x.startsAt);
-      return d >= start && d < end;
-    });
-    if (items.length === 0) {
-      list.innerHTML = UI_EMPTY;
-    } else {
-      for (const it of items) list.appendChild(renderCalendarItem(it));
-    }
-    els.calendarGrid.appendChild(list);
-    return;
-  }
-
-  const monthStart = startOfDay(new Date(anchor.getFullYear(), anchor.getMonth(), 1));
-  els.calTitle.textContent = formatHebrewMonthTitle(monthStart);
-  const grid = document.createElement("div");
-  grid.className = "month-grid";
-  const firstCell = addDays(monthStart, -monthStart.getDay());
-  const cells = 42;
-  for (let i = 0; i < cells; i++) {
-    const cellDay = addDays(firstCell, i);
-    const cell = document.createElement("div");
-    cell.className = `month-cell ${sameDay(startOfDay(cellDay), startOfDay(now)) ? "today" : ""}`;
-    cell.setAttribute("data-day-iso", startOfDay(cellDay).toISOString());
-    const items = all.filter((x) => sameDay(startOfDay(new Date(x.startsAt)), cellDay));
-    cell.innerHTML = `
-      <div class="month-cell-header">
-        <div>${cellDay.getDate()}</div>
-        <div class="month-badge">${items.length}</div>
-      </div>
-    `;
-    if (items.length) {
-      const mini = document.createElement("div");
-      mini.className = "cal-list";
-      for (const it of items.slice(0, 3)) mini.appendChild(renderCalendarItem(it, { compact: true }));
-      if (items.length > 3) {
-        const more = document.createElement("div");
-        more.className = "cal-item-meta";
-        more.textContent = `+ עוד ${items.length - 3}`;
-        mini.appendChild(more);
-      }
-      cell.appendChild(mini);
-    }
-
-    cell.addEventListener("dragover", (e) => {
-      if (!dragSubtaskId) return;
-      e.preventDefault();
-      cell.classList.add("drop");
-    });
-    cell.addEventListener("dragleave", () => cell.classList.remove("drop"));
-    cell.addEventListener("drop", (e) => {
-      e.preventDefault();
-      cell.classList.remove("drop");
-      if (!dragSubtaskId) return;
-      const info = findSubtaskById(dragSubtaskId);
-      dragSubtaskId = null;
-      if (!info?.sub?.startsAt) return;
-      const targetIso = cell.getAttribute("data-day-iso");
-      const targetDate = isoToDate(targetIso);
-      if (!targetDate) return;
-      const oldStart = info.sub.startsAt;
-      const oldEnd = info.sub.endsAt;
-      info.sub.startsAt = shiftIsoToDateKeepingTime(oldStart, targetDate);
-      if (oldEnd) info.sub.endsAt = shiftIsoToDateKeepingTime(oldEnd, targetDate);
-      persistAndRender();
-      toast("עודכן בלוח: התת־משימה הוזזה ליום אחר.");
-    });
-
-    grid.appendChild(cell);
-  }
-  els.calendarGrid.appendChild(grid);
-}
-
-function renderIdeas() {
-  els.ideasList.innerHTML = "";
-
-  if (state.ideas.length === 0) {
-    const div = document.createElement("div");
-    div.className = "empty";
-    div.innerHTML = UI_EMPTY;
-    els.ideasList.appendChild(div);
-    return;
-  }
-
-  for (const idea of state.ideas) {
-    const done = computeIdeaDone(idea);
-    const counts = countIdeaTasks(idea);
-
-    const row = document.createElement("div");
-    row.className = `row ${idea.id === state.selectedIdeaId ? "selected" : ""}`;
-    row.setAttribute("role", "listitem");
-
-    row.innerHTML = `
-      <input class="check" type="checkbox" ${done ? "checked" : ""} data-action="toggle-idea-done" data-idea-id="${idea.id}" aria-label="סימון רעיון (מסמן/מבטל את כל המשימות)" />
-      <div class="row-main">
-        <div class="row-title">${escapeHtml(idea.title || "ללא שם")}</div>
-        <div class="row-meta">
-          <span class="pill">משימות: ${counts.done}/${counts.total}</span>
-        </div>
-      </div>
-      <div class="row-actions">
-        <button class="icon-btn danger" type="button" data-action="delete-idea" data-idea-id="${idea.id}" title="מחיקת רעיון">🗑</button>
-      </div>
-    `;
-
-    row.addEventListener("click", (e) => {
-      const target = e.target;
-      if (target?.closest?.("button")) return;
-      if (target?.closest?.('input[type="checkbox"]')) return;
-      state.selectedIdeaId = idea.id;
-      if (isMobile()) {
-        mobile.screen = "detail";
-        ui.tab = "idea";
-      }
-      persistAndRender();
-    });
-
-    els.ideasList.appendChild(row);
-  }
-}
-
-function renderIdeaView() {
-  const idea = getSelectedIdea();
-  if (!idea) {
-    els.emptyState.classList.remove("hidden");
-    els.ideaView.classList.add("hidden");
-    els.calendarView.classList.add("hidden");
-    els.tasksView.classList.add("hidden");
-    return;
-  }
-
-  els.emptyState.classList.add("hidden");
-  els.ideaView.classList.remove("hidden");
-  els.ideaView.classList.toggle("hidden", ui.tab !== "idea");
-  els.calendarView.classList.toggle("hidden", ui.tab !== "calendar");
-  els.tasksView.classList.toggle("hidden", ui.tab !== "tasks");
-
-  const counts = countIdeaTasks(idea);
-  els.currentIdeaTitle.textContent = idea.title || "ללא שם";
-  els.currentIdeaMeta.textContent = `משימות שהושלמו: ${counts.done}/${counts.total} • סימון רעיון מתבצע אוטומטית כשכל המשימות הושלמו`;
-  els.ideaStrategyInput.value = idea.strategy || "";
-
-  renderTasks(idea);
-  if (ui.tab === "calendar") renderCalendar();
-  if (ui.tab === "tasks") renderTasksAll();
-}
-
-function renderTasksAll() {
-  const q = String(els.tasksSearch?.value ?? "").trim().toLowerCase();
-  const items = filteredSubtasks().sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
-  const filtered = q
-    ? items.filter((x) => (x.subtaskTitle + " " + x.taskTitle + " " + x.ideaTitle).toLowerCase().includes(q))
-    : items;
-
-  /** @type {Map<string, { ideaTitle: string, taskTitle: string, subs: any[] }>} */
-  const groups = new Map();
-  for (const it of filtered) {
-    const key = `${it.ideaId}::${it.taskId}`;
-    if (!groups.has(key)) groups.set(key, { ideaTitle: it.ideaTitle, taskTitle: it.taskTitle, subs: [] });
-    groups.get(key).subs.push(it);
-  }
-
-  const grouped = [...groups.values()].sort((a, b) => {
-    const aT = a.taskTitle.localeCompare(b.taskTitle);
-    if (aT) return aT;
-    return a.ideaTitle.localeCompare(b.ideaTitle);
-  });
-
-  els.tasksListAll.innerHTML = "";
-  if (grouped.length === 0) {
-    const div = document.createElement("div");
-    div.className = "empty";
-    div.innerHTML = UI_EMPTY;
-    els.tasksListAll.appendChild(div);
-    return;
-  }
-
-  for (const g of grouped) {
-    const section = document.createElement("section");
-    section.className = "tasks-group";
-
-    const head = document.createElement("div");
-    head.className = "tasks-group-head";
-    head.innerHTML = `
-      <div class="tasks-group-title">${escapeHtml(g.taskTitle)}</div>
-      <div class="tasks-group-meta">רעיון: <strong>${escapeHtml(g.ideaTitle)}</strong></div>
-    `;
-    section.appendChild(head);
-
-    const list = document.createElement("div");
-    list.className = "tasks-sub-list";
-    const subsSorted = [...g.subs].sort((a, b) => new Date(a.startsAt) - new Date(b.startsAt));
-    for (const it of subsSorted) {
-      const row = document.createElement("div");
-      row.className = "tasks-sub-row";
-      const d = new Date(it.startsAt);
-      const dateText = d.toLocaleDateString("he-IL", { day: "2-digit", month: "2-digit", year: "2-digit" });
-      const timeText = d.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
-      row.innerHTML = `
-        <label class="tasks-sub-main">
-          <input class="check" type="checkbox" ${it.done ? "checked" : ""} data-action="toggle-subtask-from-calendar" data-subtask-id="${escapeHtml(it.subtaskId)}" aria-label="סימון תת־משימה" />
-          <span class="tasks-sub-title">${escapeHtml(it.subtaskTitle)}</span>
-        </label>
-        <div class="tasks-sub-meta">
-          <span class="pill">תאריך: ${escapeHtml(dateText)}</span>
-          <span class="pill">שעה: ${escapeHtml(timeText)}</span>
-        </div>
-        <div class="tasks-sub-actions">
-          <button class="icon-btn" type="button" data-action="open-subtask" data-subtask-id="${escapeHtml(it.subtaskId)}" title="עריכה">✎</button>
-        </div>
-      `;
-      list.appendChild(row);
-    }
-    section.appendChild(list);
-    els.tasksListAll.appendChild(section);
-  }
-}
-
-function rebuildCalendarFiltersUI() {
-  const ideaSel = document.getElementById("calFilterIdea");
-  const taskSel = document.getElementById("calFilterTask");
-  const showDone = document.getElementById("calShowDone");
-  if (!ideaSel || !taskSel || !showDone) return;
-
-  const prevIdea = ui.calFilterIdeaId;
-  const prevTask = ui.calFilterTaskId;
-
-  ideaSel.innerHTML = `<option value="">כל הרעיונות</option>`;
-  for (const idea of state.ideas) {
-    const opt = document.createElement("option");
-    opt.value = idea.id;
-    opt.textContent = idea.title || "ללא שם";
-    ideaSel.appendChild(opt);
-  }
-  ideaSel.value = prevIdea;
-
-  taskSel.innerHTML = `<option value="">כל המשימות</option>`;
-  const tasks = [];
-  for (const idea of state.ideas) {
-    if (ui.calFilterIdeaId && idea.id !== ui.calFilterIdeaId) continue;
-    for (const task of idea.tasks ?? []) tasks.push(task);
-  }
-  for (const task of tasks) {
-    const opt = document.createElement("option");
-    opt.value = task.id;
-    opt.textContent = task.title || "ללא שם";
-    taskSel.appendChild(opt);
-  }
-  taskSel.value = prevTask;
-
-  showDone.checked = !!ui.calShowDone;
-}
-
-function openEventDialog(subtaskId) {
-  const dlg = document.getElementById("eventDialog");
-  const titleEl = document.getElementById("eventTitle");
-  const metaEl = document.getElementById("eventMeta");
-  const startEl = document.getElementById("eventStart");
-  const endEl = document.getElementById("eventEnd");
-  const doneEl = document.getElementById("eventDone");
-  const hintEl = document.getElementById("eventHint");
-  const saveBtn = document.getElementById("eventSave");
-  if (!dlg || !titleEl || !metaEl || !startEl || !endEl || !doneEl || !hintEl || !saveBtn) return;
-
-  const found = findSubtaskById(subtaskId);
-  if (!found) return;
-  const { idea, task, sub } = found;
-
-  titleEl.textContent = sub.title || "תת־משימה";
-  metaEl.textContent = `רעיון: ${idea.title || "ללא שם"} • משימה: ${task.title || "ללא שם"}`;
-  startEl.value = formatDateTimeValue(sub.startsAt);
-  endEl.value = formatDateTimeValue(sub.endsAt);
-  doneEl.checked = !!sub.done;
-  hintEl.textContent = "";
-
-  saveBtn.onclick = () => {
-    sub.startsAt = fromLocalInputToIso(startEl.value);
-    sub.endsAt = fromLocalInputToIso(endEl.value);
-    sub.done = !!doneEl.checked;
-    persistAndRender();
-    dlg.close();
-    toast("עודכן מהלוח.");
-  };
-
-  dlg.showModal();
-}
-
-function renderTasks(idea) {
-  els.tasksList.innerHTML = "";
-
-  if ((idea.tasks ?? []).length === 0) {
-    const div = document.createElement("div");
-    div.className = "empty";
-    div.innerHTML = UI_EMPTY;
-    els.tasksList.appendChild(div);
-    return;
-  }
-
-  for (const task of idea.tasks) {
-    const done = computeTaskDone(task);
-    const { total, done: doneSubs } = countTaskSubtasks(task);
-
-    const row = document.createElement("div");
-    row.className = "row";
-
-    const isOpen = !!task.uiOpen;
-    row.innerHTML = `
-      <input class="check" type="checkbox" ${done ? "checked" : ""} data-action="toggle-task-done" data-task-id="${task.id}" aria-label="סימון משימה (מסמן/מבטל את כל תתי־המשימות)" />
-      <div class="row-main">
-        <div class="row-title">${escapeHtml(task.title || "ללא שם")}</div>
-        <div class="row-meta">
-          ${total > 0 ? `<span class="pill">תתי־משימות: ${doneSubs}/${total}</span>` : ""}
-        </div>
-        <div class="task-details ${isOpen ? "" : "hidden"}" data-task-details="${task.id}">
-          <form class="add-row add-row--subtask" data-add-subtask-form="${task.id}" autocomplete="off">
-            <input class="input" name="subtaskTitle" type="text" placeholder="תת־משימה חדשה…" maxlength="160" required />
-            <label class="dt-label"><span class="dt-label-text">התחלה</span><input class="dt" name="subtaskStart" type="datetime-local" title="התחלה" /></label>
-            <label class="dt-label"><span class="dt-label-text">סיום (רשות)</span><input class="dt" name="subtaskEnd" type="datetime-local" title="סיום (אופציונלי)" /></label>
-            <button class="btn btn--secondary btn--subtask-add" type="submit">הוספת תת־משימה</button>
-          </form>
-          <div class="subtasks-list" data-subtasks-list="${task.id}"></div>
-        </div>
-      </div>
-      <div class="row-actions">
-        <button class="icon-btn" type="button" data-action="toggle-task" data-task-id="${task.id}" title="פתיחה/סגירה">${isOpen ? "▾" : "▸"}</button>
-        <button class="icon-btn danger" type="button" data-action="delete-task" data-task-id="${task.id}" title="מחיקת משימה">🗑</button>
-      </div>
-    `;
-
-    els.tasksList.appendChild(row);
-
-    const subtasksListEl = row.querySelector(`[data-subtasks-list="${task.id}"]`);
-    renderSubtasks(idea, task, subtasksListEl);
-
-    const addSubtaskForm = row.querySelector(`[data-add-subtask-form="${task.id}"]`);
-    addSubtaskForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const fd = new FormData(addSubtaskForm);
-      const title = String(fd.get("subtaskTitle") ?? "").trim();
-      const startLocal = String(fd.get("subtaskStart") ?? "").trim();
-      const endLocal = String(fd.get("subtaskEnd") ?? "").trim();
-      if (!title) return;
-
-      task.subtasks = task.subtasks ?? [];
-      task.subtasks.push({
-        id: uid("sub"),
-        title,
-        done: false,
-        startsAt: fromLocalInputToIso(startLocal),
-        endsAt: fromLocalInputToIso(endLocal),
-      });
-      // אחרי הוספת תת־משימה: לקפל כדי לחזור לרשימה נקייה
-      task.uiOpen = false;
-      persistAndRender();
-    });
-  }
-}
-
-function renderSubtasks(idea, task, subtasksListEl) {
-  subtasksListEl.innerHTML = "";
-  const subtasks = task.subtasks ?? [];
-
-  if (subtasks.length === 0) {
-    return;
-  }
-
-  for (const sub of subtasks) {
-    const row = document.createElement("div");
-    row.className = "subtask-row";
-    row.innerHTML = `
-      <input class="check" type="checkbox" ${sub.done ? "checked" : ""} aria-label="סימון תת־משימה" data-action="toggle-subtask" data-subtask-id="${sub.id}" />
-      <div class="subtask-title">${escapeHtml(sub.title || "ללא שם")}</div>
-      <label class="dt-label"><span class="dt-label-text">התחלה</span><input class="dt" type="datetime-local" value="${escapeHtml(formatDateTimeValue(sub.startsAt))}" data-action="set-subtask-start" data-subtask-id="${sub.id}" title="התחלה" /></label>
-      <label class="dt-label"><span class="dt-label-text">סיום</span><input class="dt" type="datetime-local" value="${escapeHtml(formatDateTimeValue(sub.endsAt))}" data-action="set-subtask-end" data-subtask-id="${sub.id}" title="סיום" /></label>
-      <button class="icon-btn danger subtask-delete" type="button" data-action="delete-subtask" data-subtask-id="${sub.id}" title="מחיקת תת־משימה">🗑</button>
-    `;
-    subtasksListEl.appendChild(row);
-  }
-
-  subtasksListEl.addEventListener("click", (e) => {
-    const btn = e.target?.closest?.("button");
-    if (!btn) return;
-    const action = btn.getAttribute("data-action");
-    if (action !== "delete-subtask") return;
-
-    const id = btn.getAttribute("data-subtask-id");
-    if (!id) return;
-    task.subtasks = (task.subtasks ?? []).filter((s) => s.id !== id);
-    persistAndRender();
-  });
-
-  subtasksListEl.addEventListener("change", (e) => {
-    const el = e.target;
-    if (!(el instanceof HTMLInputElement)) return;
-    const action = el.getAttribute("data-action");
-    const id = el.getAttribute("data-subtask-id");
-    if (!id) return;
-
-    const sub = (task.subtasks ?? []).find((s) => s.id === id);
-    if (!sub) return;
-
-    if (action === "toggle-subtask") {
-      sub.done = el.checked;
-      persistAndRender();
-      return;
-    }
-
-    if (action === "set-subtask-start") {
-      sub.startsAt = fromLocalInputToIso(el.value);
-      persistAndRender();
-      return;
-    }
-
-    if (action === "set-subtask-end") {
-      sub.endsAt = fromLocalInputToIso(el.value);
-      persistAndRender();
-    }
-  });
-}
-
-function wirePantryImportUI() {
-  const openBtn = document.getElementById("pantryImportOpenBtn");
-  const pickBtn = document.getElementById("pantryImportPickBtn");
-  const fileInp = document.getElementById("pantryImportFile");
-  const dlg = document.getElementById("pantryImportDialog");
-  const status = document.getElementById("pantryImportStatus");
-  const tbody = document.getElementById("pantryImportTbody");
-  const applyBtn = document.getElementById("pantryImportApply");
-  const cancelBtn = document.getElementById("pantryImportCancel");
-  const allChk = document.getElementById("pantryImportAll");
-  const rawWrap = document.getElementById("pantryImportRawWrap");
-  const rawPre = document.getElementById("pantryImportRaw");
-
-  const pick = () => fileInp?.click();
-
-  openBtn?.addEventListener("click", pick);
-  pickBtn?.addEventListener("click", pick);
-
-  allChk?.addEventListener("change", () => {
-    const on = !!allChk.checked;
-    tbody?.querySelectorAll(".pic-check").forEach((c) => {
-      if (c instanceof HTMLInputElement) c.checked = on;
-    });
-  });
-
-  cancelBtn?.addEventListener("click", () => {
-    if (dlg instanceof HTMLDialogElement) dlg.close();
-  });
-
-  applyBtn?.addEventListener("click", () => {
-    const loc = document.getElementById("pantryImportLoc")?.value ?? "pantry";
-    const rows = [];
-    tbody?.querySelectorAll("tr").forEach((tr) => {
-      const ck = tr.querySelector(".pic-check");
-      if (!(ck instanceof HTMLInputElement) || !ck.checked) return;
-      const nameInp = tr.querySelector(".pic-name");
-      const qtyInp = tr.querySelector(".pic-qty");
-      const name = nameInp instanceof HTMLInputElement ? nameInp.value.trim() : "";
-      const qty = Number(qtyInp instanceof HTMLInputElement ? qtyInp.value : 0);
-      if (name && qty > 0) rows.push({ name, qty });
-    });
-    if (!rows.length) {
-      toast("לא נבחרו שורות תקינות להוספה.");
-      return;
-    }
-    applyPantryImportRows(pantryState, rows, loc, "יח׳");
-    if (dlg instanceof HTMLDialogElement) dlg.close();
-    toast(`עודכנו ${rows.length} שורות במלאי (מיזוג לפי שם ומיקום).`);
-    render();
-  });
-
-  fileInp?.addEventListener("change", async () => {
-    const f = fileInp.files?.[0];
-    if (!f || !dlg || !status || !tbody) return;
-    if (!(dlg instanceof HTMLDialogElement)) return;
-    dlg.showModal();
-    tbody.innerHTML = "";
-    if (allChk instanceof HTMLInputElement) allChk.checked = true;
-    if (rawWrap instanceof HTMLDetailsElement) {
-      rawWrap.classList.add("hidden");
-      rawWrap.open = false;
-    }
-    if (rawPre) rawPre.textContent = "";
-    status.textContent = "מעבדים…";
-    try {
-      const mod = await import("./pantry-import.js");
-      const isPdf = f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
-      let text;
-      if (isPdf) {
-        status.textContent = "קוראים PDF…";
-        text = await mod.extractPdfPlainText(f);
-      } else {
-        status.textContent =
-          "מזהים טקסט בתמונה (OCR). בפעם הראשונה נטענת שפה — זה עלול לקחת דקה-שתיים…";
-        text = await mod.ocrImageToText(f, (msg) => {
-          status.textContent = msg;
-        });
-      }
-      const { rows, label } = mod.autoParseReceiptText(text, isPdf);
-      const rawStr = String(text ?? "").trim();
-      if (!rows.length && rawStr && rawPre && rawWrap instanceof HTMLDetailsElement) {
-        const cap = 32000;
-        rawPre.textContent =
-          rawStr.length > cap
-            ? `${rawStr.slice(0, cap)}\n\n… (הטקסט קוצר — הקובץ ארוך מאוד)`
-            : rawStr;
-        rawWrap.classList.remove("hidden");
-        rawWrap.open = true;
-      }
-      if (!rows.length) {
-        status.textContent = `לא נמצאו שורות (${label}). נסי קובץ אחר או הוסיפי ידנית.`;
-      } else {
-        status.textContent = `${rows.length} שורות — ${label}. סמני, תקני כמויות ולחצי «הוספה למלאי».`;
-        for (const r of rows) {
-          const tr = document.createElement("tr");
-          const td0 = document.createElement("td");
-          const ck = document.createElement("input");
-          ck.type = "checkbox";
-          ck.className = "pic-check";
-          ck.checked = true;
-          td0.appendChild(ck);
-          const td1 = document.createElement("td");
-          const inpN = document.createElement("input");
-          inpN.type = "text";
-          inpN.className = "input pic-name";
-          inpN.value = r.name;
-          td1.appendChild(inpN);
-          const td2 = document.createElement("td");
-          const inpQ = document.createElement("input");
-          inpQ.type = "number";
-          inpQ.className = "input pic-qty";
-          inpQ.min = "0";
-          inpQ.step = "1";
-          inpQ.value = String(Math.round(r.qty));
-          td2.appendChild(inpQ);
-          tr.appendChild(td0);
-          tr.appendChild(td1);
-          tr.appendChild(td2);
-          tbody.appendChild(tr);
-        }
-      }
-    } catch (e) {
-      console.error(e);
-      status.textContent = `שגיאה: ${e?.message ?? e}`;
-    }
-    fileInp.value = "";
-  });
-}
-
-function wirePantryBarcodeUI() {
-  const openBtn = document.getElementById("pantryBarcodeOpenBtn");
-  const dlg = document.getElementById("pantryBarcodeDialog");
-  const video = document.getElementById("pantryBarcodeVideo");
-  const videoWrap = document.getElementById("pantryBarcodeVideoWrap");
-  const startCam = document.getElementById("pantryBarcodeStartCam");
-  const stopCam = document.getElementById("pantryBarcodeStopCam");
-  const codeInp = document.getElementById("pantryBarcodeCode");
-  const lookupBtn = document.getElementById("pantryBarcodeLookup");
-  const status = document.getElementById("pantryBarcodeStatus");
-  const nameInp = document.getElementById("pantryBarcodeName");
-  const qtyInp = document.getElementById("pantryBarcodeQty");
-  const locSel = document.getElementById("pantryBarcodeLoc");
-  const addBtn = document.getElementById("pantryBarcodeAdd");
-  const cancelBtn = document.getElementById("pantryBarcodeCancel");
-
-  if (
-    !openBtn ||
-    !dlg ||
-    !(dlg instanceof HTMLDialogElement) ||
-    !video ||
-    !videoWrap ||
-    !startCam ||
-    !stopCam ||
-    !codeInp ||
-    !lookupBtn ||
-    !status ||
-    !nameInp ||
-    !qtyInp ||
-    !locSel ||
-    !addBtn ||
-    !cancelBtn
-  ) {
-    return;
-  }
-
-  let scanControls = null;
-
-  const cleanupVideo = async () => {
-    try {
-      scanControls?.stop();
-    } catch {
-      /* ignore */
-    }
-    scanControls = null;
-    try {
-      const { BrowserCodeReader } = await import("@zxing/browser");
-      if (video instanceof HTMLVideoElement) BrowserCodeReader.cleanVideoSource(video);
-    } catch {
-      /* ignore */
-    }
-    videoWrap.classList.add("hidden");
-    startCam.classList.remove("hidden");
-    stopCam.classList.add("hidden");
-  };
-
-  const resetForm = () => {
-    codeInp.value = "";
-    nameInp.value = "";
-    qtyInp.value = "1";
-    status.textContent = "";
-    const defLoc = document.getElementById("pantryNewLoc")?.value;
-    if (defLoc && locSel instanceof HTMLSelectElement) locSel.value = defLoc;
-  };
-
-  const runLookup = async () => {
-    const code = normalizeBarcodeInput(codeInp.value);
-    if (code.length < 8) {
-      status.textContent = "הקלידי לפחות 8 ספרות של הברקוד, או סרקי במצלמה.";
-      return;
-    }
-    codeInp.value = code;
-    status.textContent = "מחפשים שם…";
-    const res = await lookupOpenFoodFactsProduct(code);
-    if (res.ok) {
-      nameInp.value = res.name;
-      status.textContent = "נמצא שם במאגר. בדקי, ערכי כמות והוסיפי.";
-    } else {
-      status.textContent = res.error;
-    }
-  };
-
-  openBtn.addEventListener("click", async () => {
-    resetForm();
-    await cleanupVideo();
-    dlg.showModal();
-  });
-
-  cancelBtn.addEventListener("click", () => {
-    void cleanupVideo();
-    dlg.close();
-  });
-
-  dlg.addEventListener("close", () => {
-    void cleanupVideo();
-  });
-
-  startCam.addEventListener("click", async () => {
-    await cleanupVideo();
-    status.textContent = "";
-    try {
-      const { BrowserMultiFormatReader, BrowserCodeReader } = await import("@zxing/browser");
-      const reader = new BrowserMultiFormatReader();
-      videoWrap.classList.remove("hidden");
-      startCam.classList.add("hidden");
-      stopCam.classList.remove("hidden");
-      status.textContent = "מסרקים… כוונו את הברקוד למרכז.";
-
-      let settled = false;
-      scanControls = await reader.decodeFromVideoDevice(
-        undefined,
-        video,
-        (result, _err, controls) => {
-          if (settled || !result) return;
-          settled = true;
-          const text = result.getText();
-          codeInp.value = normalizeBarcodeInput(text);
-          try {
-            controls.stop();
-          } catch {
-            /* ignore */
-          }
-          scanControls = null;
-          BrowserCodeReader.cleanVideoSource(video);
-          videoWrap.classList.add("hidden");
-          startCam.classList.remove("hidden");
-          stopCam.classList.add("hidden");
-          status.textContent = "נסרק. מחפשים שם…";
-          void runLookup();
-        },
-      );
-    } catch (e) {
-      console.error(e);
-      status.textContent =
-        /permission|notallowed|denied/i.test(String(e?.message ?? e))
-          ? "המצלמה חסומה — אפשר להקליד את הברקוד ידנית."
-          : "לא ניתן להפעיל סריקה במצלמה.";
-      await cleanupVideo();
-    }
-  });
-
-  stopCam.addEventListener("click", () => {
-    void cleanupVideo();
-    status.textContent = "";
-  });
-
-  lookupBtn.addEventListener("click", () => {
-    void runLookup();
-  });
-
-  codeInp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      void runLookup();
-    }
-  });
-
-  addBtn.addEventListener("click", () => {
-    const name = nameInp.value.trim();
-    const qty = Number(qtyInp.value);
-    const loc = locSel.value ?? "pantry";
-    if (!name) {
-      toast("חסר שם מוצר — חפשי ברקוד או הקלידי שם מהאריזה.");
-      return;
-    }
-    if (!Number.isFinite(qty) || qty <= 0) {
-      toast("כמות לא תקינה.");
-      return;
-    }
-    applyPantryImportRows(pantryState, [{ name, qty }], loc, "יח׳");
-    void cleanupVideo();
-    dlg.close();
-    render();
-    toast(`נוסף למלאי: ${name} (${qty})`);
-  });
-}
-
 function wireDailyTimerDialog() {
   const dlg = document.getElementById("dailyTimerDialog");
   const btnStart = document.getElementById("dailyTimerStart");
@@ -5002,8 +3101,6 @@ function wireGlobalHandlers() {
   });
 
   wireDailyTimerDialog();
-  wirePantryImportUI();
-  wirePantryBarcodeUI();
 
   document.getElementById("timingAddChoreForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -5035,10 +3132,9 @@ function wireGlobalHandlers() {
 
   const settingsBtn = document.getElementById("settingsBtn");
   const settingsDialog = document.getElementById("settingsDialog");
-  const setDefaultCalMode = document.getElementById("setDefaultCalMode");
   const settingsSave = document.getElementById("settingsSave");
 
-  if (settingsBtn && settingsDialog && setDefaultCalMode && settingsSave) {
+  if (settingsBtn && settingsDialog && settingsSave) {
     const cloudAutoBackupEl = document.getElementById("cloudAutoBackup");
     const cloudSignInBtn = document.getElementById("cloudSignInBtn");
     const cloudSignOutBtn = document.getElementById("cloudSignOutBtn");
@@ -5054,7 +3150,6 @@ function wireGlobalHandlers() {
     };
 
     settingsBtn.addEventListener("click", () => {
-      setDefaultCalMode.value = settings.defaultCalMode;
       if (cloudAutoBackupEl) cloudAutoBackupEl.checked = settings.cloudAutoBackup;
       refreshCloudBackupPanel();
       refreshPushNotifyPanel();
@@ -5062,11 +3157,9 @@ function wireGlobalHandlers() {
     });
 
     settingsSave.addEventListener("click", () => {
-      settings.defaultCalMode = String(setDefaultCalMode.value ?? "week");
       settings.cloudAutoBackup = !!(cloudAutoBackupEl && cloudAutoBackupEl.checked);
       settings.pushServerUrl = String(setPushServerUrl?.value ?? "").trim();
       saveSettings();
-      ui.calMode = settings.defaultCalMode;
 
       settingsDialog.close();
       toast("ההגדרות נשמרו.");
@@ -5102,13 +3195,13 @@ function wireGlobalHandlers() {
         return;
       }
       const ok = confirm(
-        "לשמור מהמכשיר הזה לענן?\n\nזה מוחק את הגיבוי הקודם בענן ומחליף אותו במה שיש כאן עכשיו.\nהמחשב או הנייד השני לא ישתנו מעצמם — רק אם לוחצים שם «להביא מהענן».",
+        "לשמור מהמכשיר הזה לענן?\n\nהגיבוי שבענן יוחלף במה שיש כאן עכשיו (הגיבוי הקודם יישמר בענן כנקודת חזרה אחת).\nמכשיר אחר לא ישתנה מעצמו.",
       );
       if (!ok) return;
       setCloudBackupHint("working", "שומרת מהמכשיר הזה לענן…");
       if (cloudBackupNowBtn) cloudBackupNowBtn.disabled = true;
       try {
-        await uploadCloudSnapshot(user.uid);
+        await uploadCloudSnapshot(user.uid, { forcePrev: true });
         const nowIso = new Date().toISOString();
         const timeStr = cloudTimeShort(nowIso);
         setCloudBackupHint("ok", `✓ נשמר מהמכשיר הזה לענן ב־${timeStr}`, nowIso);
@@ -5128,22 +3221,18 @@ function wireGlobalHandlers() {
         toast("נא להתחבר קודם.");
         return;
       }
-      const ok = confirm(
-        "להביא מהענן למכשיר הזה?\n\nזה מוחק מה שיש כאן עכשיו (רעיונות, יומן, מלאי, מדידות זמן, הגדרות) ומחליף במה ששמור בענן.\n\nאם מדדת במחשב ובנייד בנפרד — אל תעשי את זה. רשמי את הדקות ידנית במסך «משימות עם זמן».",
-      );
-      if (!ok) return;
       try {
         const data = await fetchCloudSnapshot(user.uid);
         if (!data?.keys || typeof data.keys !== "object") {
           toast("בענן אין עדיין שמירה. לחצי קודם «שמירה מהמכשיר הזה לענן» במכשיר שיש בו את הנתונים שרוצים לשמור.");
           return;
         }
-        applyCloudSnapshotToLocalStorage(data);
-        toast("הנתונים מהענן הגיעו למכשיר הזה. הדף ייטען מחדש…");
-        setTimeout(() => location.reload(), 400);
+        const b = normalizeBackup(data);
+        settingsDialog.close();
+        openRestorePreview({ source: "ענן (Google)", createdAt: b.createdAt, data: b.data });
       } catch (e) {
         console.error(e);
-        toast("לא הצלחתי להביא מהענן. בדקי חיבור והתחברות.");
+        toast(String(e?.message || "לא הצלחתי להביא מהענן. בדקי חיבור והתחברות."));
       }
     });
 
@@ -5158,7 +3247,7 @@ function wireGlobalHandlers() {
   if (exportPdfBtn) {
     exportPdfBtn.addEventListener("click", async () => {
       document.getElementById("topMenuDialog")?.close?.();
-      const plain = fullAppToExportPlainText(state, dayJournal);
+      const plain = fullAppToExportPlainText(dayJournal);
       toast("מכינה PDF…");
       try {
         const { downloadFullBackupPdf } = await import("./pdf-export.js");
@@ -5175,19 +3264,17 @@ function wireGlobalHandlers() {
   }
 
   els.resetBtn.addEventListener("click", () => {
-    const ok = confirm("למחוק את כל הנתונים? (רעיונות, יומן, תזמון, מלאי — איפוס מלא)");
+    const ok = confirm("למחוק את יומן המשימות, הלו״ז, מדידות הזמן וחלקי התכנון והמתכונים מהמכשיר הזה?");
     if (!ok) return;
-    localStorage.removeItem(STORAGE_KEY);
+    const snap = saveAutoBackup("לפני איפוס נתונים");
+    if (!snap.ok && !confirm("לא הצלחתי לשמור גיבוי אוטומטי לפני האיפוס. להמשיך בכל זאת? (אפשר קודם להוריד גיבוי מלא ב«גיבוי ושחזור».)")) return;
     localStorage.removeItem(DAY_JOURNAL_STORAGE_KEY);
     localStorage.removeItem(LAST_CALENDAR_DAY_KEY);
     localStorage.removeItem(TIMING_LOG_KEY);
-    localStorage.removeItem(PANTRY_STORAGE_KEY);
     localStorage.removeItem(HOURLY_SCHEDULE_STORAGE_KEY);
     localStorage.removeItem(LUNCH_PLANNER_STORAGE_KEY);
-    state = loadState();
     dayJournal = loadDayJournal();
     timingState = loadTimingState();
-    pantryState = loadPantry();
     hourlySchedule = loadHourlySchedule();
     hourlyBrowseDateKey = localDateKey();
     lunchPlanner = loadLunchPlanner();
@@ -5198,51 +3285,6 @@ function wireGlobalHandlers() {
     persistAndRender();
   });
 
-  els.addIdeaForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const title = els.ideaTitleInput.value.trim();
-    if (!title) return;
-    const idea = { id: uid("idea"), title, strategy: "", tasks: [] };
-    state.ideas.unshift(idea);
-    state.selectedIdeaId = idea.id;
-    els.ideaTitleInput.value = "";
-    persistAndRender();
-  });
-
-  const saveStrategy = debounce(250, () => {
-    const idea = getSelectedIdea();
-    if (!idea) return;
-    idea.strategy = els.ideaStrategyInput.value ?? "";
-    persistAndRender();
-  });
-  els.ideaStrategyInput.addEventListener("input", saveStrategy);
-
-  els.addTaskForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const idea = getSelectedIdea();
-    if (!idea) return;
-    const title = els.taskTitleInput.value.trim();
-    if (!title) return;
-    idea.tasks = idea.tasks ?? [];
-    // ברירת מחדל: משימות מקופלות כדי לא להעמיס
-    idea.tasks.unshift({ id: uid("task"), title, subtasks: [], uiOpen: false });
-    els.taskTitleInput.value = "";
-    persistAndRender();
-  });
-
-  const setTab = (tab) => {
-    ui.tab = tab;
-    els.tabIdea.classList.toggle("active", tab === "idea");
-    els.tabCalendar.classList.toggle("active", tab === "calendar");
-    els.tabTasks.classList.toggle("active", tab === "tasks");
-    els.tabIdea.setAttribute("aria-selected", tab === "idea" ? "true" : "false");
-    els.tabCalendar.setAttribute("aria-selected", tab === "calendar" ? "true" : "false");
-    els.tabTasks.setAttribute("aria-selected", tab === "tasks" ? "true" : "false");
-    persistAndRender();
-  };
-  els.tabIdea.addEventListener("click", () => setTab("idea"));
-  els.tabCalendar.addEventListener("click", () => setTab("calendar"));
-  els.tabTasks.addEventListener("click", () => setTab("tasks"));
 
   const bindAppMode = (id, mode) => {
     document.getElementById(id)?.addEventListener("click", () => setAppMode(mode));
@@ -5250,10 +3292,7 @@ function wireGlobalHandlers() {
   bindAppMode("bnDailyToday", "daily-today");
   bindAppMode("bnSettings", "settings");
   bindAppMode("myDayOpenSchedule", "hourly-schedule");
-  bindAppMode("legacyIdeasBtn", "ideas");
-  bindAppMode("legacyPantryBtn", "pantry");
-  bindAppMode("topNavFuture", "daily-future");
-  bindAppMode("topNavHistory", "daily-history");
+  bindAppMode("backupOpenBtn", "backup");
   bindAppMode("topNavDailyMaster", "daily-master");
   bindAppMode("topNavTiming", "timing");
   document.getElementById("bnHome")?.addEventListener("click", () => setAppMode(homeTabToMode()));
@@ -5303,17 +3342,6 @@ function wireGlobalHandlers() {
       openLunchRecipeDialog(recipeBtn.dataset.dishId);
       return;
     }
-    const editStock = e.target.closest("[data-action='lunch-edit-stock']");
-    if (editStock?.dataset.cat && editStock?.dataset.itemId) {
-      openLunchTextEditDialog({
-        kind: "stock",
-        heading: `עריכה — ${stockCategoryLabel(lunchPlanner, editStock.dataset.cat)}`,
-        value: editStock.dataset.name ?? "",
-        stockCat: editStock.dataset.cat,
-        stockItemId: editStock.dataset.itemId,
-      });
-      return;
-    }
     const editDish = e.target.closest("[data-action='lunch-edit-dish']");
     if (editDish?.dataset.dishId) {
       const dish = findDish(lunchPlanner, editDish.dataset.dishId);
@@ -5347,13 +3375,6 @@ function wireGlobalHandlers() {
       render();
       return;
     }
-    const remStock = e.target.closest("[data-action='lunch-remove-stock']");
-    if (remStock?.dataset.cat && remStock?.dataset.itemId) {
-      removeHomeStockItem(lunchPlanner, remStock.dataset.cat, remStock.dataset.itemId);
-      persistLunchPlanner();
-      render();
-      return;
-    }
     const delDish = e.target.closest("[data-action='lunch-delete-dish']");
     if (delDish?.dataset.dishId) {
       const dish = findDish(lunchPlanner, delDish.dataset.dishId);
@@ -5368,36 +3389,6 @@ function wireGlobalHandlers() {
     if (openCompose?.dataset.dateKey) {
       openLunchComposeDialog(openCompose.dataset.dateKey);
       return;
-    }
-  });
-
-  document.getElementById("viewLunchPlanner")?.addEventListener("submit", (e) => {
-    const newCatForm = e.target.closest("form.lunch-stock-new-cat");
-    if (newCatForm instanceof HTMLFormElement) {
-      e.preventDefault();
-      const inp = newCatForm.querySelector("input");
-      const label = inp instanceof HTMLInputElement ? inp.value.trim() : "";
-      if (!label) return;
-      const res = addStockCategory(lunchPlanner, label);
-      if (!res) return;
-      persistLunchPlanner();
-      if (inp instanceof HTMLInputElement) inp.value = "";
-      render();
-      toast(res.created ? "קטגוריה נוספה." : "קטגוריה כבר קיימת.");
-      return;
-    }
-    const stockForm = e.target.closest("form.lunch-stock-add");
-    if (stockForm instanceof HTMLFormElement) {
-      e.preventDefault();
-      const cat = stockForm.dataset.stockCat;
-      const inp = stockForm.querySelector("input");
-      const name = inp instanceof HTMLInputElement ? inp.value.trim() : "";
-      if (!cat || !name) return;
-      if (addHomeStockItem(lunchPlanner, cat, uid("lstk"), name)) {
-        persistLunchPlanner();
-        if (inp instanceof HTMLInputElement) inp.value = "";
-        render();
-      } else toast("כבר קיים ברשימה.");
     }
   });
 
@@ -5448,6 +3439,10 @@ function wireGlobalHandlers() {
 
   document.getElementById("recipesAddBtn")?.addEventListener("click", () => {
     openAddSheet();
+  });
+  initBackupUi({
+    toast: (msg, opts) => toast(msg, opts),
+    openCloudSettings: () => document.getElementById("settingsBtn")?.click(),
   });
   initRecipesUi({
     getState: () => lunchPlanner,
@@ -6011,181 +4006,9 @@ function wireGlobalHandlers() {
     }
   });
 
-  document.getElementById("pantryFilterBar")?.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-pantry-filter]");
-    if (!b) return;
-    const f = b.getAttribute("data-pantry-filter");
-    if (f) {
-      pantryLocFilter = f;
-      render();
-    }
-  });
-
-  wirePantryNameSuggest();
-
-  document.getElementById("pantryListSearch")?.addEventListener("input", (e) => {
-    pantryListSearchQuery = e.target instanceof HTMLInputElement ? e.target.value : "";
-    render();
-  });
-
-  document.getElementById("pantryAddForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const name = document.getElementById("pantryNewName")?.value?.trim();
-    const loc = document.getElementById("pantryNewLoc")?.value ?? "pantry";
-    const qtyRaw = document.getElementById("pantryNewQty")?.value ?? "1";
-    const unit = document.getElementById("pantryNewUnit")?.value?.trim() || "יח׳";
-    if (!name) {
-      toast("נא להזין שם מוצר.");
-      return;
-    }
-    const qty = Number(String(qtyRaw).replace(",", "."));
-    if (!Number.isFinite(qty) || qty < 0) {
-      toast("כמות לא תקינה.");
-      return;
-    }
-    addPantryItem(pantryState, { name, location: loc, quantity: qty, unit });
-    const nameInp = document.getElementById("pantryNewName");
-    const qtyInp = document.getElementById("pantryNewQty");
-    if (nameInp) nameInp.value = "";
-    if (qtyInp) qtyInp.value = "1";
-    toast("נוסף למלאי.");
-    render();
-  });
-
-  document.getElementById("pantryEditSave")?.addEventListener("click", () => {
-    const dlg = document.getElementById("pantryEditDialog");
-    const id = dlg?.dataset.itemId;
-    if (!id) return;
-    const name = document.getElementById("pantryEditName")?.value?.trim();
-    const loc = document.getElementById("pantryEditLoc")?.value;
-    const qtyRaw = document.getElementById("pantryEditQty")?.value ?? "0";
-    const unit = document.getElementById("pantryEditUnit")?.value?.trim() || "יח׳";
-    if (!name) {
-      toast("נא להזין שם.");
-      return;
-    }
-    const qty = Number(String(qtyRaw).replace(",", "."));
-    if (!Number.isFinite(qty) || qty < 0) {
-      toast("כמות לא תקינה.");
-      return;
-    }
-    updatePantryItem(pantryState, id, { name, location: loc, quantity: qty, unit });
-    if (dlg instanceof HTMLDialogElement) dlg.close();
-    toast("עודכן.");
-    render();
-  });
 
   document.getElementById("dailyMasterExportPdf")?.addEventListener("click", () => openDailyMasterPdfExport());
 
-  document.getElementById("mobileBack")?.addEventListener("click", () => {
-    mobile.screen = "ideas";
-    persistAndRender();
-  });
-
-  document.getElementById("ideaExportBtn")?.addEventListener("click", openExportDialog);
-  document.getElementById("ideaExportBtnMobile")?.addEventListener("click", openExportDialog);
-
-  const exportCopy = document.getElementById("exportCopy");
-  const exportWhatsApp = document.getElementById("exportWhatsApp");
-  const exportEmail = document.getElementById("exportEmail");
-  const exportPrint = document.getElementById("exportPrint");
-  const exportText = document.getElementById("exportText");
-  const exportHint = document.getElementById("exportHint");
-
-  exportCopy?.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(String(exportText?.value ?? ""));
-      if (exportHint) exportHint.textContent = "הועתק ללוח.";
-    } catch {
-      if (exportHint) exportHint.textContent = "לא הצלחתי להעתיק אוטומטית. אפשר לסמן ולהעתיק ידנית.";
-    }
-  });
-
-  exportWhatsApp?.addEventListener("click", () => {
-    const text = encodeURIComponent(String(exportText?.value ?? ""));
-    window.open(`https://wa.me/?text=${text}`, "_blank");
-  });
-
-  exportEmail?.addEventListener("click", () => {
-    const idea = getSelectedIdea();
-    const subject = encodeURIComponent(`${APP_DISPLAY_NAME}: ${idea?.title || "רעיון"}`);
-    const body = encodeURIComponent(String(exportText?.value ?? ""));
-    window.location.href = `mailto:?subject=${subject}&body=${body}`;
-  });
-
-  exportPrint?.addEventListener("click", () => {
-    const idea = getSelectedIdea();
-    const content = String(exportText?.value ?? "");
-    const w = window.open("", "_blank");
-    if (!w) {
-      if (exportHint) exportHint.textContent = "חלון הדפסה נחסם. אפשר לאפשר Popups לדפדפן.";
-      return;
-    }
-    const html = `
-      <html lang="he" dir="rtl">
-        <head>
-          <meta charset="UTF-8" />
-          <title>${escapeHtml(idea?.title || APP_DISPLAY_NAME)}</title>
-          <style>
-            body{ font-family: Arial, sans-serif; padding: 18px; direction: rtl; }
-            h1{ margin:0 0 8px; }
-            pre{ white-space: pre-wrap; font-size: 14px; line-height: 1.5; }
-          </style>
-        </head>
-        <body>
-          <h1>${escapeHtml(idea?.title || "רעיון")}</h1>
-          <pre>${escapeHtml(content)}</pre>
-          <script>window.print();</script>
-        </body>
-      </html>
-    `;
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-  });
-
-  els.tasksSearch?.addEventListener("input", debounce(120, () => persistAndRender()));
-
-  const setCalMode = (mode) => {
-    ui.calMode = mode;
-    persistAndRender();
-  };
-  els.calModeDay.addEventListener("click", () => setCalMode("day"));
-  els.calModeWeek.addEventListener("click", () => setCalMode("week"));
-  els.calModeMonth.addEventListener("click", () => setCalMode("month"));
-
-  const ideaSel = document.getElementById("calFilterIdea");
-  const taskSel = document.getElementById("calFilterTask");
-  const showDone = document.getElementById("calShowDone");
-  if (ideaSel && taskSel && showDone) {
-    ideaSel.addEventListener("change", () => {
-      ui.calFilterIdeaId = ideaSel.value;
-      ui.calFilterTaskId = "";
-      persistAndRender();
-    });
-    taskSel.addEventListener("change", () => {
-      ui.calFilterTaskId = taskSel.value;
-      persistAndRender();
-    });
-    showDone.addEventListener("change", () => {
-      ui.calShowDone = !!showDone.checked;
-      persistAndRender();
-    });
-  }
-
-  const shiftAnchor = (dir) => {
-    const a = isoToDate(ui.calAnchorIso) ?? new Date();
-    if (ui.calMode === "day") ui.calAnchorIso = addDays(a, dir).toISOString();
-    else if (ui.calMode === "week") ui.calAnchorIso = addDays(a, dir * 7).toISOString();
-    else ui.calAnchorIso = new Date(a.getFullYear(), a.getMonth() + dir, 1).toISOString();
-    persistAndRender();
-  };
-  els.calPrev.addEventListener("click", () => shiftAnchor(-1));
-  els.calNext.addEventListener("click", () => shiftAnchor(1));
-  els.calToday.addEventListener("click", () => {
-    ui.calAnchorIso = new Date().toISOString();
-    persistAndRender();
-  });
 
   document.body.addEventListener("click", (e) => {
     const btn = e.target?.closest?.("button");
@@ -6379,105 +4202,6 @@ function wireGlobalHandlers() {
       return;
     }
 
-    if (action === "pantry-consume") {
-      const id = btn.getAttribute("data-item-id");
-      if (!id) return;
-      consumePantry(pantryState, id, 1);
-      render();
-      toast("עודכן במלאי.");
-      return;
-    }
-
-    if (action === "pantry-restock") {
-      const id = btn.getAttribute("data-item-id");
-      if (!id) return;
-      restockPantry(pantryState, id, 1);
-      render();
-      toast("נוספה יחידה.");
-      return;
-    }
-
-    if (action === "pantry-edit") {
-      const id = btn.getAttribute("data-item-id");
-      if (!id) return;
-      openPantryEditDialog(id);
-      return;
-    }
-
-    if (action === "pantry-delete") {
-      const id = btn.getAttribute("data-item-id");
-      if (!id) return;
-      const it = pantryState.items.find((x) => x.id === id);
-      const ok = confirm(`להסיר את «${it?.name ?? "הפריט"}» מהמלאי?`);
-      if (!ok) return;
-      deletePantryItem(pantryState, id);
-      render();
-      toast("הוסר מהרשימה.");
-      return;
-    }
-
-    if (action === "pantry-stock-filter") {
-      const f = btn.getAttribute("data-filter");
-      if (f === "all" || f === "in_stock" || f === "out" || f === "low") {
-        pantryStockFilter = f;
-        const kab = btn.closest("details.daily-kebab");
-        if (kab) kab.open = false;
-        render();
-      }
-      return;
-    }
-
-    if (action === "pantry-max-cap") {
-      const c = btn.getAttribute("data-cap");
-      pantryMaxQtyCap = c === "none" || c == null || c === "" ? null : Number(c);
-      if (pantryMaxQtyCap != null && !Number.isFinite(pantryMaxQtyCap)) pantryMaxQtyCap = null;
-      const kab = btn.closest("details.daily-kebab");
-      if (kab) kab.open = false;
-      render();
-      return;
-    }
-
-    if (action === "open-subtask") {
-      const subId = btn.getAttribute("data-subtask-id");
-      if (subId) openEventDialog(subId);
-      return;
-    }
-
-    if (action === "delete-idea") {
-      const id = btn.getAttribute("data-idea-id");
-      if (!id) return;
-      const idea = state.ideas.find((i) => i.id === id);
-      if (!idea) return;
-      const ok = confirm(`למחוק את הרעיון "${idea.title || "ללא שם"}"?`);
-      if (!ok) return;
-      state.ideas = state.ideas.filter((i) => i.id !== id);
-      if (state.selectedIdeaId === id) state.selectedIdeaId = state.ideas[0]?.id ?? null;
-      persistAndRender();
-      return;
-    }
-
-    if (action === "toggle-task") {
-      const taskId = btn.getAttribute("data-task-id");
-      const idea = getSelectedIdea();
-      if (!idea || !taskId) return;
-      const task = (idea.tasks ?? []).find((t) => t.id === taskId);
-      if (!task) return;
-      task.uiOpen = !task.uiOpen;
-      persistAndRender();
-      return;
-    }
-
-    if (action === "delete-task") {
-      const taskId = btn.getAttribute("data-task-id");
-      const idea = getSelectedIdea();
-      if (!idea || !taskId) return;
-      const task = (idea.tasks ?? []).find((t) => t.id === taskId);
-      if (!task) return;
-      const ok = confirm(`למחוק את המשימה "${task.title || "ללא שם"}"?`);
-      if (!ok) return;
-      idea.tasks = (idea.tasks ?? []).filter((t) => t.id !== taskId);
-      persistAndRender();
-    }
   });
 
   document.body.addEventListener("change", (e) => {
@@ -6495,34 +4219,6 @@ function wireGlobalHandlers() {
       return;
     }
 
-    if (action === "toggle-idea-done") {
-      const id = el.getAttribute("data-idea-id");
-      if (!id) return;
-      const idea = state.ideas.find((i) => i.id === id);
-      if (!idea) return;
-      setIdeaDone(idea, el.checked);
-      persistAndRender();
-      return;
-    }
-
-    if (action === "toggle-task-done") {
-      const taskId = el.getAttribute("data-task-id");
-      const idea = getSelectedIdea();
-      if (!idea || !taskId) return;
-      const task = (idea.tasks ?? []).find((t) => t.id === taskId);
-      if (!task) return;
-      setTaskDone(task, el.checked);
-      persistAndRender();
-    }
-
-    if (action === "toggle-subtask-from-calendar") {
-      const subId = el.getAttribute("data-subtask-id");
-      if (!subId) return;
-      const found = findSubtaskById(subId);
-      if (!found) return;
-      found.sub.done = el.checked;
-      persistAndRender();
-    }
   });
 
   document.getElementById("dailyTodayKind")?.addEventListener("change", () => {
@@ -6735,28 +4431,12 @@ function render() {
 
   updateAppViewsVisibility();
   syncAppNavActive();
-  document.body.classList.toggle("app-mode-ideas", appMode === "ideas");
   document.body.classList.toggle("app-mode-home", appMode === "lunch-planner" || appMode === "recipes");
 
-  if (appMode === "ideas") {
-    ensureSelection();
-    renderIdeas();
-    renderIdeaView();
-    rebuildCalendarFiltersUI();
-
-    const s = computeHomeSummary();
-    if (els.hsIdeas) els.hsIdeas.textContent = String(s.ideasCount);
-    if (els.hsTasks) els.hsTasks.textContent = `${s.tasksDone}/${s.tasksTotal}`;
-    if (els.hsToday) els.hsToday.textContent = String(s.dueToday);
-    if (els.hsNext) els.hsNext.textContent = s.nextText;
-  }
-
   if (appMode === "daily-today") renderDailyTodayPage();
-  if (appMode === "daily-future") renderDailyFuturePage();
-  if (appMode === "daily-history") renderDailyHistoryPage();
+  if (appMode === "backup") renderBackupPage();
   if (appMode === "daily-master") renderDailyMasterPage();
   if (appMode === "timing") renderDailyTimingPage();
-  if (appMode === "pantry") renderPantryPage();
   if (appMode === "hourly-schedule") renderHourlySchedulePage();
   if (appMode === "lunch-planner") renderLunchPlannerPage();
   if (appMode === "recipes") renderRecipesPage();
@@ -6766,8 +4446,6 @@ function render() {
   if (timerDlg instanceof HTMLDialogElement && timerDlg.open) syncDailyTimerDialogUI();
   ensureDailyTimerTick();
 
-  applyMobileLayout();
-
   if (restoreLunchScroll) {
     queueMicrotask(() => {
       window.scrollTo(0, lunchScrollY);
@@ -6776,7 +4454,6 @@ function render() {
 }
 
 async function boot() {
-  ensureSelection();
   await setupCloudBackupListeners(() => refreshCloudBackupPanel());
   wireGlobalHandlers();
 
@@ -6799,7 +4476,6 @@ async function boot() {
 
 boot().catch((err) => {
   console.error(err);
-  ensureSelection();
   wireGlobalHandlers();
   persistAndRender();
 });

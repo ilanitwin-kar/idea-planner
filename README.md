@@ -31,6 +31,17 @@ npm run dev
 
 אחרי זה, יופיע למעלה “מסונכרן: …” ותוכלי להתחבר באימייל וסיסמה, והנתונים יסתנכרנו בין מכשירים.
 
+## הרשאות Firestore והתראות Push (חשוב)
+
+תור ההתראות (`ideaPlannerPush/state`) נקרא ונכתב רק מהשרת (`api/*.js` ב-Vercel) עם **Service Account**, ו־`firestore.rules` חוסם אותו לכל לקוח.
+
+1. Firebase Console → ⚙ Project settings → Service accounts → **Generate new private key** (יורד קובץ JSON).
+2. Vercel → Project → Settings → Environment Variables → `FIREBASE_SERVICE_ACCOUNT_JSON` = תוכן הקובץ המלא (Production) → Redeploy.
+3. בדיקה: `GET /api/push-tick` מחזיר `{"ok":true,...}`.
+4. פרסום הכללים: `firebase deploy --only firestore:rules` (או Firebase Console → Firestore → Rules → הדביקי את `firestore.rules` → Publish).
+
+אל תעלי את קובץ המפתח ל-git. `server/data.sqlite` נוצר אוטומטית בהרצת השרת ואינו נשמר ב-git.
+
 ## התקנה לנייד (PWA)
 
 אחרי שהאפליקציה רצה ב־`http://localhost:5173` (או אחרי שתעלי אותה לדומיין שלך):

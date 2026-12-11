@@ -24,6 +24,7 @@ export const CLOUD_SNAPSHOT_STORAGE_KEYS = [
   "idea-planner:daily-timing-log:v1",
   "idea-planner:hourly-schedule:v1",
   "idea-planner:lunch-planner:v1",
+  "idea-planner:recipe-progress:v1",
 ];
 
 const SNAPSHOT_VERSION = 1;
@@ -170,10 +171,41 @@ export function collectLocalSnapshotPayload() {
   return keys;
 }
 
-export async function uploadCloudSnapshot(uid) {
+function prevSnapshotDocRef(uid) {
+  if (!dbRef) throw new Error("Firestore not initialized");
+  return doc(dbRef, "users", uid, "snapshots", "prev");
+}
+
+/** כמה זמן גיבוי "קודם" נשאר לפני שמחליפים אותו (כך תמיד יש נקודת חזרה אחת ישנה יותר) */
+const PREV_SNAPSHOT_MIN_AGE_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * העלאה לענן. לפני שמחליפים את הגיבוי הקיים — מעתיקים אותו למסמך "prev"
+ * (לכל היותר פעם ב־6 שעות, כדי שגיבוי אוטומטי תכוף לא ידרוס את נקודת החזרה).
+ */
+export async function uploadCloudSnapshot(uid, { forcePrev = false } = {}) {
   initCloudBackup();
   if (!dbRef || !authRef) throw new Error("Firebase not ready");
   const keys = collectLocalSnapshotPayload();
+  try {
+    const cur = await getDoc(snapshotDocRef(uid));
+    if (cur.exists()) {
+      const curData = cur.data();
+      const prevSnap = await getDoc(prevSnapshotDocRef(uid));
+      const prevAt = prevSnap.exists() ? Date.parse(prevSnap.data()?.savedAtClient ?? "") : 0;
+      const old = !prevAt || Date.now() - prevAt > PREV_SNAPSHOT_MIN_AGE_MS;
+      if (forcePrev || old) {
+        await setDoc(prevSnapshotDocRef(uid), {
+          schemaVersion: SNAPSHOT_VERSION,
+          updatedAt: serverTimestamp(),
+          savedAtClient: curData?.savedAtClient ?? new Date().toISOString(),
+          keys: curData?.keys ?? {},
+        });
+      }
+    }
+  } catch (e) {
+    console.error("prev snapshot copy failed", e);
+  }
   await setDoc(snapshotDocRef(uid), {
     schemaVersion: SNAPSHOT_VERSION,
     updatedAt: serverTimestamp(),
@@ -182,29 +214,12 @@ export async function uploadCloudSnapshot(uid) {
   });
 }
 
-export async function fetchCloudSnapshot(uid) {
+export async function fetchCloudSnapshot(uid, which = "app") {
   initCloudBackup();
   if (!dbRef) throw new Error("Firestore not ready");
-  const snap = await getDoc(snapshotDocRef(uid));
+  const snap = await getDoc(which === "prev" ? prevSnapshotDocRef(uid) : snapshotDocRef(uid));
   if (!snap.exists()) return null;
   return snap.data();
-}
-
-/**
- * שחזור מלא למפתחות המעקב: מפתח שחסר בענן נמחק מקומית (כמו איפוס חלקי).
- * @param {unknown} data
- */
-export function applyCloudSnapshotToLocalStorage(data) {
-  if (!data || typeof data !== "object") throw new Error("נתוני גיבוי לא תקינים");
-  const keys = /** @type {any} */ (data).keys;
-  if (!keys || typeof keys !== "object") throw new Error("חסר מפתח keys בגיבוי");
-  for (const k of CLOUD_SNAPSHOT_STORAGE_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(keys, k) && typeof keys[k] === "string") {
-      localStorage.setItem(k, keys[k]);
-    } else {
-      localStorage.removeItem(k);
-    }
-  }
 }
 
 export async function signInCloudWithGoogle() {
