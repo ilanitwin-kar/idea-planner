@@ -371,6 +371,9 @@ function sanitizeRecipe(r) {
   if (!bowls.length) bowls = [emptyBowl(1), emptyBowl(2)];
   const extras = String(r.extras ?? "").trim();
   const rec = {
+    // Keep any fields we don't know about (e.g. the structured v2 model, createdAt, source)
+    // so saving never drops data written by a newer version of the app.
+    ...r,
     id: String(r.id),
     title,
     subtitle: String(r.subtitle ?? "").trim().slice(0, 120),
@@ -401,6 +404,9 @@ function sanitizeRecipe(r) {
     bakeResult,
     bakeNote: String(r.bakeNote ?? "").slice(0, 2000),
   };
+  if (r.v2 && typeof r.v2 === "object") rec.v2 = JSON.parse(JSON.stringify(r.v2));
+  else delete rec.v2;
+  if (!rec.createdAt) delete rec.createdAt;
   rec.ingredients = flattenRecipeIngredients(rec) || String(r.ingredients ?? "").trim();
   return rec;
 }

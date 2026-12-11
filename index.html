@@ -14,6 +14,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./design-system.css" />
+    <link rel="stylesheet" href="./recipes.css" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
@@ -847,11 +848,11 @@
             class="input"
             type="search"
             maxlength="120"
-            placeholder="חיפוש בשם, מצרכים, הכנה או הערות…"
+            placeholder="חיפוש מתכון"
             aria-label="חיפוש מתכונים"
             autocomplete="off"
           />
-          <button type="button" id="recipesAddBtn" class="btn">הוספת מתכון</button>
+          <button type="button" id="recipesAddBtn" class="rv-add-btn" aria-label="הוספת מתכון" title="הוספת מתכון"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
         </div>
         <div id="recipesList" class="recipes-list" role="list"></div>
       </div>

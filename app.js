@@ -164,6 +164,7 @@ import {
   recipeMatchesQuery,
   recipePlainText,
 } from "./lunch-planner.js";
+import { initRecipesUi, renderRecipeList, openAddSheet, openRecipeView } from "./recipes-ui.js";
 
 const APP_DISPLAY_NAME = "מרכז הרעיונות של אילנית";
 
@@ -2912,59 +2913,7 @@ function renderRecipesPage() {
     const dish = r.dishId ? findDish(lunchPlanner, r.dishId) : null;
     return recipeMatchesQuery(r, recipesSearchQuery, dish ? dishLabelForSelect(dish) : "");
   });
-  if (!list.length) {
-    root.innerHTML = `<div class="empty recipes-empty">עדיין אין מתכונים — לחצי «הוספת מתכון».</div>`;
-    return;
-  }
-  if (!filtered.length) {
-    root.innerHTML = `<div class="empty recipes-empty">אין תוצאות לחיפוש.</div>`;
-    return;
-  }
-  root.innerHTML = filtered
-    .map((r) => {
-      const dish = r.dishId ? findDish(lunchPlanner, r.dishId) : null;
-      const dishLine = dish ? `<div class="recipe-card-dish">מנה: ${escapeHtml(dishLabelForSelect(dish))}</div>` : "";
-      const open = recipesOpenIds.has(r.id);
-      const bake = recipeBakeHeadline(r);
-      const bakeLabel = r.cookKind === "cook" ? "בישול" : "אפייה";
-      const ings = recipeIngredientSections(r)
-        .map((sec) => recipeBlockHtml(sec.heading, sec.lines.map((row) => row.text).join("\n")))
-        .join("");
-      const stepLines = kitchenRecipeLines(r.steps);
-      const body =
-        (bake ? recipeBlockHtml(bakeLabel, bake) : "") +
-        ings +
-        (stepLines.length
-          ? recipeBlockHtml(
-              "אופן הכנה",
-              stepLines.map((row, n) => `${n + 1}. ${stripLeadingStepNumber(row.text)}`).join("\n"),
-            )
-          : "");
-      return `<article class="recipe-card" data-recipe-id="${escapeHtml(r.id)}" role="listitem">
-        <div class="recipe-card-head">
-          <div>
-            <div class="recipe-card-title">${escapeHtml(r.title)}</div>
-            ${dishLine}
-          </div>
-          <div class="recipe-card-actions">
-            <button type="button" class="btn btn--sm" data-action="recipe-kitchen" data-recipe-id="${escapeHtml(r.id)}">למטבח</button>
-            <button type="button" class="btn btn-ghost btn--sm" data-action="recipe-edit" data-recipe-id="${escapeHtml(r.id)}">עריכה</button>
-            <button type="button" class="btn btn-ghost btn--sm" data-action="recipe-copy" data-recipe-id="${escapeHtml(r.id)}">העתקה</button>
-            <button type="button" class="btn btn-ghost btn--sm hourly-edit-delete" data-action="recipe-delete" data-recipe-id="${escapeHtml(r.id)}">מחיקה</button>
-          </div>
-        </div>
-        <details class="recipe-card-detail" data-recipe-id="${escapeHtml(r.id)}" ${open ? "open" : ""}>
-          <summary class="recipe-card-summary">פירוט</summary>
-          <div class="recipe-card-body">
-            ${body}
-            <label class="checkline recipe-notes-label">טיפים
-              <textarea class="textarea recipe-notes-input" rows="3" maxlength="800" data-recipe-notes="${escapeHtml(r.id)}">${escapeHtml(r.notes ?? "")}</textarea>
-            </label>
-          </div>
-        </details>
-      </article>`;
-    })
-    .join("");
+  renderRecipeList(root, filtered, { empty: !list.length });
 }
 
 function renderLunchPlannerPage() {
@@ -5498,7 +5447,16 @@ function wireGlobalHandlers() {
   });
 
   document.getElementById("recipesAddBtn")?.addEventListener("click", () => {
-    openRecipeEditor({});
+    openAddSheet();
+  });
+  initRecipesUi({
+    getState: () => lunchPlanner,
+    persist: persistLunchPlanner,
+    render: () => render(),
+    toast: (msg, opts) => toast(msg, opts),
+    upsertRecipe,
+    deleteRecipe,
+    openLegacyKitchen: (id) => openRecipeKitchen(id),
   });
   document.getElementById("lunchRecipePasteApply")?.addEventListener("click", () => {
     const raw = document.getElementById("lunchRecipePaste")?.value ?? "";
@@ -5565,6 +5523,11 @@ function wireGlobalHandlers() {
     else recipesOpenIds.delete(id);
   }, true);
   document.getElementById("viewRecipes")?.addEventListener("click", (e) => {
+    const openRow = e.target.closest("[data-rv-open]");
+    if (openRow) {
+      openRecipeView(openRow.dataset.rvOpen);
+      return;
+    }
     const kitchenBtn = e.target.closest("[data-action='recipe-kitchen']");
     if (kitchenBtn?.dataset.recipeId) {
       openRecipeKitchen(kitchenBtn.dataset.recipeId);
