@@ -485,3 +485,99 @@ export function activeRecipes(progressAll, recipes) {
     .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
     .map(([id, p]) => ({ id, prog: p, rec: recipes.find((r) => r.id === id) }));
 }
+
+/* ---------------- cook history, favorites, recents (separate localStorage keys; recipes blob untouched) ---------------- */
+
+export const HISTORY_KEY = "idea-planner:recipe-history:v1";
+export const FAVS_KEY = "idea-planner:recipe-favs:v1";
+export const RECENT_KEY = "idea-planner:recipe-recent:v1";
+export const RESULTS = [
+  { id: "great", label: "יצא מעולה" },
+  { id: "ok", label: "סביר" },
+  { id: "bad", label: "לא יצא" },
+];
+
+function readJson(key, fallback) {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(key) || "null");
+    return v && typeof v === "object" ? v : fallback;
+  } catch { return fallback; }
+}
+function writeJson(key, v) {
+  try { globalThis.localStorage?.setItem(key, JSON.stringify(v)); return true; } catch { return false; }
+}
+
+/** history: { [recipeId]: [{ id, at: "YYYY-MM-DD", result, note }] } newest first */
+export function loadHistory() { return readJson(HISTORY_KEY, {}); }
+export function historyOf(id, all = loadHistory()) {
+  return (Array.isArray(all[id]) ? all[id] : []).filter((e) => e && e.id && e.at);
+}
+export function addHistory(id, entry, all = loadHistory()) {
+  const e = {
+    id: entry.id || uid("h"),
+    at: /^\d{4}-\d{2}-\d{2}$/.test(entry.at || "") ? entry.at : todayIso(),
+    result: RESULTS.some((r) => r.id === entry.result) ? entry.result : "",
+    note: str(entry.note, 1000),
+  };
+  const list = [e, ...historyOf(id, all)].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  all[id] = list;
+  writeJson(HISTORY_KEY, all);
+  return e;
+}
+export function deleteHistory(id, entryId, all = loadHistory()) {
+  all[id] = historyOf(id, all).filter((e) => e.id !== entryId);
+  if (!all[id].length) delete all[id];
+  writeJson(HISTORY_KEY, all);
+}
+export function dropHistory(id) {
+  const all = loadHistory();
+  if (all[id]) { delete all[id]; writeJson(HISTORY_KEY, all); }
+}
+export function todayIso(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+export function fmtDateHe(iso) {
+  const [y, m, d] = String(iso).split("-").map(Number);
+  return y ? `${d}.${m}.${String(y).slice(2)}` : "";
+}
+/** newest entry that has a note for improvement */
+export function latestNote(entries) {
+  return entries.find((e) => e.note && e.note.trim()) || null;
+}
+export function historySummary(entries) {
+  return { count: entries.length, last: entries[0]?.at || "", good: entries.filter((e) => e.result === "great").length };
+}
+
+export function loadFavs() { return readJson(FAVS_KEY, {}); }
+export function isFav(id, all = loadFavs()) { return !!all[id]; }
+export function toggleFav(id) {
+  const all = loadFavs();
+  if (all[id]) delete all[id]; else all[id] = Date.now();
+  writeJson(FAVS_KEY, all);
+  return !!all[id];
+}
+export function touchRecent(id) {
+  const all = readJson(RECENT_KEY, {});
+  all[id] = Date.now();
+  const keep = Object.entries(all).sort((a, b) => b[1] - a[1]).slice(0, 30);
+  writeJson(RECENT_KEY, Object.fromEntries(keep));
+}
+export function loadRecents() { return readJson(RECENT_KEY, {}); }
+
+/** list view model: filter by type, then (when not searching/filtering) "recent" and "favorites" quick sections */
+export function organizeRecipes(recipes, { query = "", type = "all", favs = {}, recents = {}, history = {} } = {}) {
+  const withType = recipes.map((r) => ({ r, type: recipeV2(r)?.type || "bake" }));
+  const list = withType.filter((x) => type === "all" || x.type === type).map((x) => x.r);
+  const plain = !String(query).trim() && type === "all";
+  const lastCooked = (id) => (history[id]?.[0]?.at ? Date.parse(history[id][0].at) : 0);
+  const stamp = (id) => Math.max(recents[id] || 0, lastCooked(id));
+  const recent = plain ? list.filter((r) => stamp(r.id) > 0).sort((a, b) => stamp(b.id) - stamp(a.id)).slice(0, 3) : [];
+  const favorites = plain ? list.filter((r) => favs[r.id]) : [];
+  return { all: list, recent, favorites, sections: plain && (recent.length > 0 || favorites.length > 0) };
+}
+
+/** a step's timer: the saved one, or one detected from a duration written in the text ("20 דקות") */
+export function stepTimerOf(step, type) {
+  return step?.timer || detectTimer(step?.text || "", type) || null;
+}

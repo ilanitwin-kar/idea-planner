@@ -4,6 +4,8 @@ import {
   PAN_SHAPES, TIMER_KINDS, UNITS, panLabel, scaleFactor, ingredientAmountText, ingredientText, gramsText,
   fmtNum, loadProgress, saveProgress, detectTimer,
   activeRecipes, stageLabel, timerLeftMs, endedAgoText,
+  RESULTS, loadHistory, historyOf, addHistory, deleteHistory, dropHistory, latestNote, historySummary, todayIso, fmtDateHe,
+  loadFavs, toggleFav, touchRecent, loadRecents, organizeRecipes, stepTimerOf,
 } from "./recipe-model.js";
 import { loadPhotos, savePhotos, deletePhotos, photosCached } from "./recipe-photos.js";
 import { installAudioUnlock, unlockAudio, startRinging, stopRinging } from "./timer-alarm.js";
@@ -25,6 +27,8 @@ const ICON = {
   back: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   chev: '<svg class="ico rv-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   trash: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10 11v5M14 11v5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  star: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  starOn: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
   up: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 14l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   down: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   pencil: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16.5 4.5a2 2 0 013 3L8 19l-4 1z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
@@ -97,33 +101,60 @@ export function initRecipesUi(c) {
 const recipes = () => ctx.getState().recipes ?? [];
 const findRec = (id) => recipes().find((r) => r.id === id) || null;
 
-export function renderRecipeList(root, list, { empty, noResults }) {
-  if (!list.length) {
-    root.innerHTML = `<div class="rv-empty"><div class="rv-empty-title">${esc(empty ? "עדיין אין מתכונים" : "אין תוצאות")}</div>
-      ${empty ? '<div class="rv-empty-sub">לחצי על ＋ כדי להוסיף — מטקסט, קישור, צילום או הקלטה.</div>' : ""}</div>`;
+let listType = "all";
+const RESULT_LABEL = Object.fromEntries(RESULTS.map((r) => [r.id, r.label]));
+function recipeRowHtml(r, prog, favs, hist) {
+  const v = recipeV2(r);
+  const h = hist[r.id]?.length ? historySummary(hist[r.id]) : null;
+  const meta = [
+    v.ingredients.length ? `${v.ingredients.length} מצרכים` : "",
+    v.type === "bake" && v.pan ? panLabel(v.pan) : v.servings ? `${fmtNum(v.servings)} מנות` : "",
+    h ? `בוצע ${h.count === 1 ? "פעם אחת" : `${h.count} פעמים`}` : "",
+  ].filter(Boolean).join(" · ");
+  const inProgress = prog[r.id]?.phase ? '<span class="rv-dot" title="באמצע הכנה"></span>' : "";
+  return `<button type="button" class="group-row rv-row" data-rv-open="${esc(r.id)}" role="listitem">
+    <span class="group-row-text"><span class="group-row-title">${esc(r.title)}${inProgress}</span>
+    <span class="group-row-sub">${typeTag(v.type)}${meta ? ` <span>${esc(meta)}</span>` : ""}</span></span>${favs[r.id] ? `<span class="rv-row-star">${ICON.starOn}</span>` : ""}${ICON.chev}</button>`;
+}
+export function renderRecipeList(root, list, { empty, query = "" }) {
+  if (!root.dataset.rvBound) {
+    root.dataset.rvBound = "1";
+    root.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-rv-filter]");
+      if (!b) return;
+      listType = b.dataset.rvFilter;
+      ctx.render();
+    });
+  }
+  if (empty) {
+    root.innerHTML = `<div class="rv-empty"><div class="rv-empty-title">עדיין אין מתכונים</div>
+      <div class="rv-empty-sub">לחצי על ＋ כדי להוסיף — מטקסט, קישור, צילום או הקלטה.</div></div>`;
     return;
   }
   const prog = loadProgress();
-  root.innerHTML = `<div class="group-list rv-list">${list
-    .map((r) => {
-      const v = recipeV2(r);
-      const meta = [
-        v.ingredients.length ? `${v.ingredients.length} מצרכים` : "",
-        v.type === "bake" && v.pan ? panLabel(v.pan) : v.servings ? `${fmtNum(v.servings)} מנות` : "",
-      ].filter(Boolean).join(" · ");
-      const inProgress = prog[r.id]?.phase ? '<span class="rv-dot" title="באמצע הכנה"></span>' : "";
-      return `<button type="button" class="group-row rv-row" data-rv-open="${esc(r.id)}" role="listitem">
-        <span class="group-row-text"><span class="group-row-title">${esc(r.title)}${inProgress}</span>
-        <span class="group-row-sub">${typeTag(v.type)}${meta ? ` <span>${esc(meta)}</span>` : ""}</span></span>${ICON.chev}</button>`;
-    })
-    .join("")}</div>`;
-  void noResults;
+  const favs = loadFavs();
+  const hist = loadHistory();
+  const org = organizeRecipes(list, { query, type: listType, favs, recents: loadRecents(), history: hist });
+  const filters = `<div class="segmented rv-filter" role="group" aria-label="סינון">${[["all", "הכל"], ["bake", "אפייה"], ["cook", "בישול"]]
+    .map(([k, l]) => `<button type="button" class="${listType === k ? "is-active" : ""}" data-rv-filter="${k}">${l}</button>`).join("")}</div>`;
+  const section = (title, rows) => `<div class="rv-sec-title">${title}</div><div class="group-list rv-list">${rows.map((r) => recipeRowHtml(r, prog, favs, hist)).join("")}</div>`;
+  let body = "";
+  if (!org.all.length) body = `<div class="rv-empty"><div class="rv-empty-title">אין תוצאות</div><div class="rv-empty-sub">${listType !== "all" ? "נסי להחליף סינון או חיפוש." : "נסי חיפוש אחר."}</div></div>`;
+  else {
+    if (org.sections) {
+      if (org.recent.length) body += section("אחרונים", org.recent);
+      if (org.favorites.length) body += section(`${ICON.starOn.replace('class="ico"', 'class="ico rv-sec-star"')} מועדפים`, org.favorites);
+      body += section(`כל המתכונים <span class="rv-count">${org.all.length}</span>`, org.all);
+    } else body += section(`${org.all.length} מתכונים`, org.all);
+  }
+  root.innerHTML = `${filters}${body}`;
 }
 
 /* ============ layer helpers ============ */
 
 function show(name, extra = {}) {
   screen = { name, ...extra };
+  if ((name === "view" || name === "cook") && extra.id) touchRecent(extra.id);
   layer.hidden = false;
   document.body.classList.add("rv-open");
   paint();
@@ -264,52 +295,94 @@ function scalerHtml(id, v2) {
     ${!isOne ? '<div class="rv-scaler-foot"><button type="button" class="link-btn" data-act="scale-reset">חזרה לכמות המקורית</button></div>' : ""}
   </section>`;
 }
-/** cover photo + "המקור" (the photographed pages) — photos live in IndexedDB, loaded after the first paint */
-function viewPhotosHtml(id) {
+/** photos live in IndexedDB; loaded after the first paint, then the page repaints */
+function photosFor(id) {
   const ph = photosCached(id);
-  if (!ph) {
-    void loadPhotos(id).then(() => { if (screen?.name === "view" && screen.id === id) { const y = layer.scrollTop; paint(); layer.scrollTop = y; } });
-    return "";
-  }
-  const cover = ph.cover || "";
-  return `${cover ? `<img class="rv-hero" src="${cover}" alt="">` : ""}${ph.source.length ? sourceButtonHtml(ph.source) : ""}`;
+  if (!ph) void loadPhotos(id).then(() => { if (screen?.name === "view" && screen.id === id) { const y = layer.scrollTop; paint(); layer.scrollTop = y; } });
+  return ph || { source: [], cover: "" };
 }
 function sourceButtonHtml(pages) {
   return `<button type="button" class="rv-source" data-act="source-view" data-i="0">
       <img src="${pages[0]}" alt=""><span class="rv-source-text"><b>המקור</b><span>${pages.length > 1 ? `${pages.length} דפים — ` : ""}לבדיקה מול המצרכים</span></span>${ICON.chev ?? ""}</button>`;
 }
+/** a step's sentence with the (scaled) amounts written right after each ingredient name */
+function stepBlockHtml(rec, v2, s, n, f) {
+  const { html, rest } = inlineAmounts(v2, s, f, v2.type === "bake");
+  const tm = stepTimerOf(s, v2.type);
+  const t = tm ? [...timers.values()].find((x) => x.recipeId === rec.id && x.key === `step:${s.id}`) : null;
+  const timerRow = tm
+    ? `<div class="rv-step-autotimer ${t?.done ? "is-done" : ""}">
+        <span class="rv-chip rv-chip--timer">${ICON.timer}${esc(kindLabel(tm.kind))} ${esc(fmtMin(tm.minutes))}</span>
+        ${t ? `<span class="rv-pill-time" data-timer-left="${t.id}">${t.done ? "הסתיים" : fmtClock(timerLeftMs(t))}</span><button type="button" class="btn btn--secondary btn--sm" data-act="timer-cancel" data-id="${t.id}">${t.done ? "סגירה" : "עצירה"}</button>`
+          : `<button type="button" class="btn btn--sm rv-autotimer-btn" data-act="timer-start" data-step="${esc(s.id)}">${ICON.timer}<span>הפעלת טיימר</span></button>`}
+      </div>` : "";
+  return `<li class="rv-step"><div class="rv-step-main"><div class="rv-step-text">${html}</div>
+      ${rest ? `<div class="rv-chips">${rest}</div>` : ""}${timerRow}</div></li>`;
+}
+function prevNoteHtml(id) {
+  const e = latestNote(historyOf(id));
+  if (!e) return "";
+  return `<div class="rv-prevnote"><b>מהפעם הקודמת (${esc(fmtDateHe(e.at))}):</b> ${esc(e.note)}</div>`;
+}
+function logTabHtml(rec) {
+  const list = historyOf(rec.id);
+  const sum = historySummary(list);
+  const head = list.length
+    ? `<div class="rv-card rv-log-sum"><div><b>${sum.count === 1 ? "בוצע פעם אחת" : `בוצע ${sum.count} פעמים`}</b><span>אחרונה: ${esc(fmtDateHe(sum.last))}${sum.good ? ` · ${sum.good} יצאו מעולה` : ""}</span></div></div>`
+    : `<div class="rv-card rv-log-sum"><div><b>עדיין אין תיעוד</b><span>בסוף הכנה אשאל איך יצא — ואפשר גם להוסיף ידנית.</span></div></div>`;
+  return `${head}
+    <button type="button" class="btn btn--secondary rv-log-add" data-act="log-add">+ תיעוד הכנה</button>
+    <div class="group-list rv-log">${list.map((e) => `<div class="rv-log-row">
+        <div class="rv-log-top"><b>${esc(fmtDateHe(e.at))}</b>${e.result ? `<span class="rv-result rv-result--${e.result}">${esc(RESULT_LABEL[e.result])}</span>` : ""}
+          <button type="button" class="icon-btn rv-del" data-act="log-del" data-id="${esc(e.id)}" aria-label="מחיקת רישום">${ICON.close}</button></div>
+        ${e.note ? `<div class="rv-log-note"><span>לשיפור / הערות</span>${esc(e.note)}</div>` : ""}</div>`).join("")}</div>`;
+}
 function paintView() {
   const rec = findRec(screen.id);
   if (!rec) return "";
-  const v2 = recipeV2(rec);
+  const v2 = autoLinkRefs(recipeV2(rec));
   const f = scaleFactor(v2, targetFor(rec.id, v2));
   const prog = loadProgress()[rec.id];
+  const ph = photosFor(rec.id);
+  const tab = screen.tab || "ing";
+  const hist = historyOf(rec.id);
+  const sum = historySummary(hist);
+  const fav = !!loadFavs()[rec.id];
   const groups = [];
   for (const ing of v2.ingredients) {
     let g = groups.find((x) => x.name === ing.group);
     if (!g) groups.push((g = { name: ing.group, items: [] }));
     g.items.push(ing);
   }
-  const meta = [v2.ovenTemp ? `תנור ${fmtNum(v2.ovenTemp)}°` : "", v2.steps.length ? `${v2.steps.length} שלבים` : ""].filter(Boolean).join(" · ");
-  return `<header class="rv-bar">
+  const meta = [v2.ovenTemp ? `תנור ${fmtNum(v2.ovenTemp)}°` : "", v2.steps.length ? `${v2.steps.length} שלבים` : "", sum.count ? `בוצע ${sum.count === 1 ? "פעם אחת" : `${sum.count} פעמים`}` : ""].filter(Boolean).join(" · ");
+  const hero = ph.cover
+    ? `<div class="rv-hero-wrap"><img class="rv-hero" src="${ph.cover}" alt=""></div>`
+    : `<button type="button" class="rv-hero-wrap rv-hero-empty rv-hero-empty--${v2.type}" data-act="edit" aria-label="הוספת תמונה">${ICON.camera}<span>הוספת תמונה למתכון</span></button>`;
+  const tabs = [["ing", "חומרים"], ["steps", "שלבים"], ["log", sum.count ? `יומן · ${sum.count}` : "יומן"]];
+  let content = "";
+  if (tab === "ing") {
+    content = groups.length ? groups.map((g) => `${g.name ? `<div class="rv-group-name">${esc(g.name)}</div>` : ""}<div class="group-list rv-ings">${g.items
+      .map((i) => `<div class="rv-ing"><span class="rv-ing-name">${esc(i.name)}</span><span class="rv-ing-amt">${esc(gramsText(i, f) || (i.toTaste ? "לפי הטעם" : ""))}</span></div>`)
+      .join("")}</div>`).join("") : '<div class="rv-muted">אין מצרכים. אפשר להוסיף בעריכה.</div>';
+    if (String(rec.notes ?? "").trim()) content += `<div class="section-label">הערות</div><div class="rv-card rv-notes">${esc(rec.notes)}</div>`;
+  } else if (tab === "steps") {
+    content = `${prevNoteHtml(rec.id)}${v2.steps.length ? `<ol class="rv-steps">${v2.steps.map((st, n) => stepBlockHtml(rec, v2, st, n + 1, f)).join("")}</ol>` : '<div class="rv-muted">אין שלבים. אפשר להוסיף בעריכה.</div>'}`;
+  } else content = logTabHtml(rec);
+  return `<header class="rv-bar rv-bar--over">
       <button type="button" class="rv-back" data-act="close">${ICON.back}<span>מתכונים</span></button>
-      <button type="button" class="btn btn--secondary btn--sm rv-edit-btn" data-act="edit">${ICON.pencil}<span>עריכה</span></button>
+      <span class="rv-bar-actions">
+        <button type="button" class="icon-btn rv-fav ${fav ? "is-on" : ""}" data-act="fav" aria-pressed="${fav}" aria-label="${fav ? "הסרה ממועדפים" : "הוספה למועדפים"}">${fav ? ICON.starOn : ICON.star}</button>
+        <button type="button" class="btn btn--secondary btn--sm rv-edit-btn" data-act="edit">${ICON.pencil}<span>עריכה</span></button>
+      </span>
     </header>
-    <div class="rv-body">
-      ${viewPhotosHtml(rec.id)}
+    ${hero}
+    <div class="rv-body rv-body--page">
       <h1 class="rv-title">${esc(rec.title)}</h1>
       <div class="rv-meta">${typeTag(v2.type)}${meta ? `<span>${esc(meta)}</span>` : ""}</div>
       ${scalerHtml(rec.id, v2)}
-      <div class="section-label">מצרכים</div>
-      ${groups.length ? groups.map((g) => `${g.name ? `<div class="rv-group-name">${esc(g.name)}</div>` : ""}<div class="group-list rv-ings">${g.items
-        .map((i) => `<div class="rv-ing"><span class="rv-ing-name">${esc(i.name)}</span><span class="rv-ing-amt">${esc(gramsText(i, f) || "")}</span></div>`)
-        .join("")}</div>`).join("") : '<div class="rv-muted">אין מצרכים.</div>'}
-      <div class="section-label">אופן הכנה</div>
-      ${v2.steps.length ? `<ol class="rv-steps">${v2.steps
-        .map((s) => `<li class="rv-step"><div class="rv-step-text">${esc(s.text)}</div>
-          ${s.refs.length || s.timer ? `<div class="rv-chips">${stepRefsHtml(v2, s, f, false)}${s.timer ? `<span class="rv-chip rv-chip--timer">${ICON.timer}${esc(kindLabel(s.timer.kind))} ${esc(fmtMin(s.timer.minutes))}</span>` : ""}</div>` : ""}</li>`)
-        .join("")}</ol>` : '<div class="rv-muted">אין שלבים.</div>'}
-      ${String(rec.notes ?? "").trim() ? `<div class="section-label">הערות</div><div class="rv-card rv-notes">${esc(rec.notes)}</div>` : ""}
+      ${ph.source.length ? sourceButtonHtml(ph.source) : ""}
+      <div class="segmented rv-tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? "is-active" : ""}" data-act="tab" data-t="${k}">${l}</button>`).join("")}</div>
+      <div class="rv-tabbody">${content}</div>
       <div class="rv-foot-links">
         <button type="button" class="link-btn" data-act="legacy-kitchen">תצוגת מטבח קלאסית</button>
         <button type="button" class="link-btn link-btn--danger" data-act="delete">מחיקת מתכון</button>
@@ -784,8 +857,11 @@ function inlineAmounts(v2, s, f, grams) {
     const amt = (grams && !ing.toTaste ? gramsText(part, f) : ingredientAmountText(part, f)) || (ing.toTaste ? "לפי הטעם" : "");
     const words = [ing.name, ...ing.name.split(/\s+/).filter((w) => w.length >= 3)].map(esc);
     const hit = words.find((w) => w && html.includes(w));
-    if (hit && amt) html = html.replace(hit, `<span class="rv-in-ing">${hit} <span class="rv-in-amt">${esc(amt)}</span></span>`);
-    else if (!hit) rest.push(`<span class="rv-chip">${esc(ing.name)}${amt ? ` · <b>${esc(amt)}</b>` : ""}</span>`);
+    const at = hit ? html.indexOf(hit) : -1;
+    // "2 כוסות קמח" already states a quantity in the text → don't repeat it inline; show the scaled amount as a chip instead
+    const quantified = at >= 0 && /[\d½¼¾⅓⅔]/.test(html.slice(Math.max(0, at - 14), at));
+    if (hit && amt && !quantified) html = html.replace(hit, `<span class="rv-in-ing">${hit} <span class="rv-in-amt">${esc(amt)}</span></span>`);
+    else if (!hit || quantified) rest.push(`<span class="rv-chip">${esc(ing.name)}${amt ? ` · <b>${esc(amt)}</b>` : ""}</span>`);
   }
   return { html, rest: rest.join("") };
 }
@@ -801,7 +877,7 @@ function timerStripHtml() {
 function paintCook() {
   const rec = findRec(screen.id);
   if (!rec) return "";
-  const v2 = recipeV2(rec);
+  const v2 = autoLinkRefs(recipeV2(rec));
   const p = progressOf(rec.id);
   const f = scaleFactor(v2, targetFor(rec.id, v2));
   const bake = v2.type === "bake";
@@ -812,7 +888,7 @@ function paintCook() {
     const checked = new Set(p.checked || []);
     const done = v2.ingredients.filter((i) => checked.has(i.id)).length;
     let g = null;
-    body = `<div class="rv-cook-kicker">לפני שמתחילות</div>
+    body = `${prevNoteHtml(rec.id)}<div class="rv-cook-kicker">לפני שמתחילות</div>
       <h2 class="rv-cook-h">שוקלים ומכינים הכל</h2>
       <div class="rv-cook-sub">${done}/${v2.ingredients.length} מוכנים${Math.abs(f - 1) >= 0.01 ? ` · כמויות לפי ×${fmtNum(Math.round(f * 100) / 100)}` : ""}</div>
       <div class="group-list rv-mise">${v2.ingredients
@@ -827,7 +903,7 @@ function paintCook() {
     const ovenIdx = v2.steps.findIndex((s) => s.timer?.kind === "baking" || /אופים|לאפות|מכניסים לתנור/.test(s.text));
     const later = ovenIdx > 1;
     const running = [...timers.values()].some((t) => t.recipeId === rec.id && t.key === "preheat" && !t.done);
-    body = `<div class="rv-cook-kicker">תנור</div>
+    body = `${prevNoteHtml(rec.id)}<div class="rv-cook-kicker">תנור</div>
       <div class="rv-oven"><span class="rv-oven-temp">${fmtNum(v2.ovenTemp)}°</span></div>
       <h2 class="rv-cook-h rv-center">מחממים תנור ל־${fmtNum(v2.ovenTemp)}°</h2>
       <div class="rv-cook-sub rv-center">${later ? `האפייה מתחילה בשלב ${ovenIdx + 1}. אפשר להדליק עכשיו או להפעיל תזכורת.` : "כדאי להדליק עכשיו — לוקח בערך רבע שעה."}</div>
@@ -843,25 +919,25 @@ function paintCook() {
       const { html, rest } = inlineAmounts(v2, s, f, bake);
       const key = `step:${s.id}`;
       const t = [...timers.values()].find((x) => x.recipeId === rec.id && x.key === key);
-      body = `<div class="rv-cook-kicker">שלב ${i + 1} מתוך ${total}</div>
+      body = `${i === 0 ? prevNoteHtml(rec.id) : ""}<div class="rv-cook-kicker">שלב ${i + 1} מתוך ${total}</div>
         <div class="rv-progress"><span style="width:${((i + 1) / total) * 100}%"></span></div>
         <p class="rv-cook-step">${html}</p>
         ${rest ? `<div class="rv-chips rv-chips--cook">${rest}</div>` : ""}
         ${s.temp ? `<div class="rv-cook-sub">${fmtNum(s.temp)}°</div>` : ""}
-        ${s.timer ? `<div class="rv-card rv-step-timer ${t?.done ? "is-done" : ""}">
+        ${stepTimerOf(s, v2.type) ? `<div class="rv-card rv-step-timer ${t?.done ? "is-done" : ""}">
             <span class="rv-step-timer-ico">${ICON.timer}</span>
-            <span class="rv-step-timer-text"><span class="rv-step-timer-kind">${esc(kindLabel(s.timer.kind))}</span>
-            <span class="rv-step-timer-time" ${t && !t.done ? `data-timer-left="${t.id}"` : ""}>${t ? (t.done ? "הסתיים" : fmtClock(t.endsAt - Date.now())) : fmtMin(s.timer.minutes)}</span></span>
+            <span class="rv-step-timer-text"><span class="rv-step-timer-kind">${esc(kindLabel(stepTimerOf(s, v2.type).kind))}</span>
+            <span class="rv-step-timer-time" ${t && !t.done ? `data-timer-left="${t.id}"` : ""}>${t ? (t.done ? "הסתיים" : fmtClock(t.endsAt - Date.now())) : fmtMin(stepTimerOf(s, v2.type).minutes)}</span></span>
             ${t ? `<button type="button" class="btn btn--secondary btn--sm" data-act="timer-cancel" data-id="${t.id}">${t.done ? "סגירה" : "עצירה"}</button>` : `<button type="button" class="btn btn--sm" data-act="timer-start" data-step="${esc(s.id)}">הפעלה</button>`}
           </div>` : ""}
-        ${!bake ? (screen.addTimer ? `<div class="rv-add-timer"><input class="input input--sm rv-grow" data-tf="label" placeholder="שם (סיר אורז…)" maxlength="30"><input class="input input--sm rv-num" data-tf="mins" type="number" inputmode="numeric" placeholder="דק׳"><button type="button" class="btn btn--sm" data-act="timer-custom">הפעלה</button></div>` : `<button type="button" class="link-btn rv-add-timer-link" data-act="timer-add">+ טיימר נוסף</button>`) : ""}`;
+        ${(screen.addTimer ? `<div class="rv-add-timer"><input class="input input--sm rv-grow" data-tf="label" placeholder="שם (סיר אורז…)" maxlength="30"><input class="input input--sm rv-num" data-tf="mins" type="number" inputmode="numeric" placeholder="דק׳"><button type="button" class="btn btn--sm" data-act="timer-custom">הפעלה</button></div>` : `<button type="button" class="link-btn rv-add-timer-link" data-act="timer-add">+ טיימר נוסף (עם שם)</button>`)}`;
       nav = `<button type="button" class="btn btn--secondary" data-act="step" data-d="-1" ${i === 0 && !bake ? "disabled" : ""}>הקודם</button>
         ${i < total - 1 ? `<button type="button" class="btn rv-cta-main" data-act="step" data-d="1">הבא</button>` : `<button type="button" class="btn rv-cta-main" data-act="finish">סיימתי</button>`}`;
     }
   }
   const drawer = screen.drawer && !bake
     ? `<div class="rv-drawer-backdrop" data-act="drawer"></div><aside class="rv-drawer" aria-label="כל השלבים"><div class="rv-sheet-title">כל השלבים</div>
-        <div class="group-list">${v2.steps.map((s, n) => `<button type="button" class="rv-drawer-row ${n === (p.step || 0) ? "is-current" : ""}" data-act="jump" data-i="${n}"><span class="rv-step-n">${n + 1}</span><span class="rv-drawer-text">${esc(s.text)}</span>${s.timer ? ICON.timer : ""}</button>`).join("")}</div></aside>`
+        <div class="group-list">${v2.steps.map((s, n) => `<button type="button" class="rv-drawer-row ${n === (p.step || 0) ? "is-current" : ""}" data-act="jump" data-i="${n}"><span class="rv-step-n">${n + 1}</span><span class="rv-drawer-text">${esc(s.text)}</span>${stepTimerOf(s, v2.type) ? ICON.timer : ""}</button>`).join("")}</div></aside>`
     : "";
   return `<header class="rv-bar rv-bar--cook">
       <button type="button" class="rv-back" data-act="cook-exit">${ICON.close}<span>יציאה</span></button>
@@ -926,7 +1002,7 @@ function tick() {
   }
   if (changed) {
     persistTimers();
-    if (screen?.name === "cook") paint();
+    if (screen?.name === "cook" || screen?.name === "view") paint();
     syncWake();
   } else updateTimerDom();
   syncAlarm();
@@ -954,7 +1030,7 @@ function syncAlarm() {
   const now = Date.now();
   const html = `<div class="rv-alarm-card">
       <div class="rv-alarm-bell" aria-hidden="true">${ICON.timer}</div>
-      <h2 class="rv-alarm-title">הטיימר הסתיים</h2>
+      <h2 class="rv-alarm-title">${list.length > 1 ? "הטיימרים הסתיימו" : "הטיימר הסתיים"}</h2>
       <div class="rv-alarm-list">${list
         .map((t) => {
           const rec = findRec(t.recipeId);
@@ -1068,6 +1144,30 @@ function askConfirm({ title, text, ok = "אישור", cancel = "ביטול", dan
     el.querySelector('[data-c="no"]').focus();
   });
 }
+/** "how did it turn out" dialog: date, result, note for next time */
+function askHistory({ title, text, ok = "שמירה", cancel = "ביטול" }) {
+  return new Promise((resolve) => {
+    const el = document.createElement("div");
+    el.className = "rv-confirm";
+    el.setAttribute("dir", "rtl");
+    el.setAttribute("role", "dialog");
+    let result = "";
+    el.innerHTML = `<div class="rv-confirm-card rv-hist"><h3>${esc(title)}</h3><p>${esc(text)}</p>
+      <label class="rv-field rv-field--col"><span>תאריך</span><input class="input" type="date" data-h="date" value="${todayIso()}" max="${todayIso()}"></label>
+      <div class="rv-field rv-field--col"><span>איך יצא?</span><div class="rv-chiprow rv-chiprow--3">${RESULTS.map((r) => `<button type="button" class="rv-chipbtn" data-r="${r.id}">${r.label}</button>`).join("")}</div></div>
+      <label class="rv-field rv-field--col"><span>לשיפור בפעם הבאה</span><textarea class="textarea" rows="3" data-h="note" placeholder="למשל: פחות סוכר, עוד 5 דקות באפייה"></textarea></label>
+      <div class="rv-confirm-btns"><button type="button" class="btn btn--secondary" data-c="no">${esc(cancel)}</button><button type="button" class="btn" data-c="yes">${esc(ok)}</button></div></div>`;
+    const done = (v) => { el.remove(); resolve(v); };
+    el.addEventListener("click", (e) => {
+      const r = e.target.closest("[data-r]");
+      if (r) { result = result === r.dataset.r ? "" : r.dataset.r; el.querySelectorAll("[data-r]").forEach((x) => x.classList.toggle("is-active", x.dataset.r === result)); return; }
+      const c = e.target.closest("[data-c]")?.dataset.c;
+      if (c === "no") done(null);
+      else if (c === "yes") done({ at: el.querySelector('[data-h="date"]').value || todayIso(), result, note: el.querySelector('[data-h="note"]').value.trim() });
+    });
+    document.body.appendChild(el);
+  });
+}
 async function confirmDelete(id) {
   const rec = findRec(id);
   if (!rec) return;
@@ -1079,6 +1179,7 @@ async function confirmDelete(id) {
   ctx.persist();
   draft = null;
   void deletePhotos(rec.id);
+  dropHistory(rec.id);
   ctx.toast("המתכון נמחק.");
   closeLayer();
 }
@@ -1097,16 +1198,16 @@ function renderActive() {
   const html = list.slice(0, 3).map(({ id, prog, rec }) => {
     const v2 = recipeV2(rec);
     const mine = [...timers.values()].filter((t) => t.recipeId === id && !t.done).sort((a, b) => a.endsAt - b.endsAt);
-    const next = mine[0];
-    const extra = mine.length > 1 ? ` +${mine.length - 1}` : "";
+    const single = mine.length === 1 ? mine[0] : null;
     return `<div class="rv-active-row">
       <button type="button" class="rv-active-main" data-active="open" data-id="${esc(id)}">
         <span class="rv-active-dot" aria-hidden="true"></span>
-        <span class="rv-active-text"><b>${esc(rec.title)}</b><span>${esc(stageLabel(prog, v2))}</span></span>
-        ${next ? `<span class="rv-active-timer" dir="ltr">${ICON.timer}<span data-active-left="${esc(next.id)}">${fmtClock(timerLeftMs(next))}</span>${extra ? `<i>${extra}</i>` : ""}</span>` : ""}
+        <span class="rv-active-text"><b>${esc(rec.title)}</b><span>${esc(stageLabel(prog, v2))}${mine.length > 1 ? ` · ${mine.length} טיימרים` : ""}</span></span>
+        ${single ? `<span class="rv-active-timer" dir="ltr">${ICON.timer}<span data-active-left="${esc(single.id)}">${fmtClock(timerLeftMs(single))}</span></span>` : ""}
       </button>
       <button type="button" class="rv-active-x" data-active="end" data-id="${esc(id)}" aria-label="סיום ההכנה">${ICON.close}</button>
-    </div>`;
+    </div>
+    ${mine.length > 1 ? `<div class="rv-active-timers">${mine.map((t) => `<button type="button" class="rv-active-chip" data-active="open" data-id="${esc(id)}">${esc(t.label)}<b dir="ltr" data-active-left="${esc(t.id)}">${fmtClock(timerLeftMs(t))}</b></button>`).join("")}</div>` : ""}`;
   }).join("");
   const sig = html.replace(/>\s*\d+:\d\d(?::\d\d)?</g, "><");
   if (activeEl.dataset.sig !== sig || activeEl.hidden) {
@@ -1166,6 +1267,18 @@ function onLayerClick(e) {
       return;
     }
     case "delete": void confirmDelete(s.id); return;
+    case "tab": s.tab = b.dataset.t; paint(); return;
+    case "fav": { const on = toggleFav(s.id); ctx.toast(on ? "נוסף למועדפים." : "הוסר מהמועדפים."); paint(); return; }
+    case "log-add":
+      void askHistory({ title: "תיעוד הכנה", text: "מתי הכנת ואיך יצא? אפשר לרשום מה לשפר בפעם הבאה.", ok: "שמירה", cancel: "ביטול" }).then((e) => {
+        if (!e) return;
+        addHistory(s.id, e);
+        paint();
+      });
+      return;
+    case "log-del":
+      void askConfirm({ title: "למחוק את הרישום?", text: "הרישום הזה יימחק מהיומן.", ok: "מחיקה", danger: true }).then((yes) => { if (yes) { deleteHistory(s.id, b.dataset.id); paint(); } });
+      return;
     case "legacy-kitchen": { const id = s.id; closeLayer(); ctx.openLegacyKitchen(id); return; }
     case "scale-reset": { s.customScale = false; setTarget(s.id, { factor: 1 }); paint(); return; }
     case "factor-custom": s.customScale = true; paint(); layer.querySelector("[data-sc-factor]")?.focus(); return;
@@ -1242,9 +1355,12 @@ function onLayerClick(e) {
     case "jump": patchProgress(s.id, { phase: "steps", step: Number(b.dataset.i) }); s.drawer = false; paint(); return;
     case "drawer": s.drawer = !s.drawer; paint(); return;
     case "finish": {
-      endCook(s.id);
-      ctx.toast("בתיאבון! 🍰");
-      show("view", { id: s.id });
+      const id = s.id;
+      void askHistory({ title: "בתיאבון! איך יצא?", text: "אשמור ביומן של המתכון — תאריך, איך יצא, ומה לשפר בפעם הבאה (אפשר לדלג).", ok: "שמירה ביומן", cancel: "דלגי" }).then((e) => {
+        if (e) addHistory(id, e);
+        endCook(id);
+        show("view", { id, tab: e ? "log" : "ing" });
+      });
       return;
     }
     case "preheat-timer": {
@@ -1256,9 +1372,10 @@ function onLayerClick(e) {
     case "timer-start": {
       const v2 = recipeV2(findRec(s.id));
       const st = v2.steps.find((x) => x.id === b.dataset.step);
-      if (!st?.timer) return;
+      const tm = st && stepTimerOf(st, v2.type);
+      if (!tm) return;
       const n = v2.steps.indexOf(st) + 1;
-      addTimer({ recipeId: s.id, key: `step:${st.id}`, label: `${kindLabel(st.timer.kind)} · שלב ${n}`, minutes: st.timer.minutes, kind: st.timer.kind });
+      addTimer({ recipeId: s.id, key: `step:${st.id}`, label: `${kindLabel(tm.kind)} · שלב ${n}`, minutes: tm.minutes, kind: tm.kind });
       paint();
       return;
     }
