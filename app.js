@@ -2360,7 +2360,7 @@ function renderRecipesPage() {
     const dish = r.dishId ? findDish(lunchPlanner, r.dishId) : null;
     return recipeMatchesQuery(r, recipesSearchQuery, dish ? dishLabelForSelect(dish) : "");
   });
-  renderRecipeList(root, filtered, { empty: !list.length });
+  renderRecipeList(root, filtered, { empty: !list.length, query: recipesSearchQuery });
 }
 
 function renderLunchPlannerPage() {
